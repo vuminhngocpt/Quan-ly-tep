@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,7 +35,6 @@ import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
-import kotlinx.coroutines.delay
 
 @Composable
 fun FileManagerDialogsHost(
@@ -84,6 +84,7 @@ fun FileManagerDialogsHost(
     state.infoModalTarget?.let { target ->
         ItemInfoDialog(
             item = target,
+            detail = state.infoModalDetail,
             onDismiss = { viewModel.closeInfoModal() },
             onOpenDoc = { viewModel.openDocModal(target) },
             onSave = { name, notes -> viewModel.saveItemInfo(target.id, name, notes) }
@@ -93,6 +94,12 @@ fun FileManagerDialogsHost(
     state.mediaModalTarget?.let { target ->
         MediaViewerDialog(
             item = target,
+            isPlaying = state.isAudioPlaying,
+            positionMs = state.mediaPositionMs,
+            durationMs = state.mediaDurationMs,
+            formatTime = { ms -> viewModel.formatMediaTime(ms) },
+            onTogglePlay = { viewModel.toggleAudioPlayback() },
+            onSeekTo = { pos -> viewModel.seekAudioTo(pos) },
             onPrev = { viewModel.navigateMedia(-1) },
             onNext = { viewModel.navigateMedia(1) },
             onDismiss = { viewModel.closeMediaModal() }
@@ -408,13 +415,32 @@ private fun CreateItemDialog(
 @Composable
 private fun ItemInfoDialog(
     item: FileNode,
+    detail: FileDetailInfo?,
     onDismiss: () -> Unit,
     onOpenDoc: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
+    val colors = LocalExtendedColors.current
     val kind = item.detectKind()
-    var name by remember { mutableStateOf(item.name) }
-    var notes by remember { mutableStateOf(item.notes) }
+    var name by remember(item.id) { mutableStateOf(item.name) }
+    var notes by remember(item.id) { mutableStateOf(item.notes) }
+
+    val displayFormat = detail?.fileFormat?.ifBlank { kind.name } ?: kind.name
+    val displaySize = when {
+        detail == null -> item.size
+        detail.isComputing -> "Đang tính..."
+        detail.formattedSize.isNotBlank() -> detail.formattedSize
+        else -> item.size
+    }
+    val displayFileCount = when {
+        detail == null -> if (item.isFolder) "—" else "1 file"
+        detail.isComputing -> "Đang đếm..."
+        item.isFolder -> "${detail.fileCount} file · ${detail.folderCount} thư mục"
+        else -> "${detail.fileCount} file"
+    }
+    val displayTime = detail?.formattedTime?.ifBlank { item.modified } ?: item.modified
+    val displayPath = detail?.fullPath?.ifBlank { item.realFilePath ?: item.name }
+        ?: (item.realFilePath ?: item.name)
 
     BaseModalCard(
         title = if (kind == ItemKind.FOLDER) "Thông tin & Đổi tên thư mục" else "Chi tiết & Đổi tên tệp",
@@ -430,6 +456,28 @@ private fun ItemInfoDialog(
             Button(onClick = { onSave(name, notes) }) { Text("Lưu") }
         }
     ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surface2,
+            border = BorderStroke(1.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("Định dạng: $displayFormat", fontSize = 12.sp, color = colors.text)
+                Text("Dung lượng: $displaySize", fontSize = 12.sp, color = colors.text)
+                Text("Số file: $displayFileCount", fontSize = 12.sp, color = colors.text)
+                Text("Thời gian: $displayTime", fontSize = 12.sp, color = colors.text)
+                Text(
+                    text = "Đường dẫn: $displayPath",
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
@@ -450,21 +498,19 @@ private fun ItemInfoDialog(
 @Composable
 private fun MediaViewerDialog(
     item: FileNode,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    formatTime: (Long) -> String,
+    onTogglePlay: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalExtendedColors.current
     val kind = item.detectKind()
-    var isPlaying by remember(item.id) { mutableStateOf(false) }
-    var elapsedSec by remember(item.id) { mutableIntStateOf(0) }
-
-    LaunchedEffect(isPlaying, item.id) {
-        while (isPlaying) {
-            delay(1000)
-            elapsedSec = (elapsedSec + 1) % 180
-        }
-    }
+    val resolvedPath = item.realFilePath?.takeIf { it.isNotBlank() } ?: item.name
 
     BaseModalCard(
         title = item.name,
@@ -487,17 +533,49 @@ private fun MediaViewerDialog(
                 .padding(18.dp),
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 ItemTypeBadge(kind = kind, modifier = Modifier.size(56.dp))
-                Text(item.name, fontWeight = FontWeight.Bold, color = colors.text)
+                Text(
+                    text = item.name,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = resolvedPath,
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
                 if (item.notes.isNotBlank()) {
-                    Text(item.notes, fontSize = 12.sp, color = colors.textSecondary)
+                    Text(
+                        text = item.notes,
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
                 }
                 if (kind == ItemKind.VIDEO || kind == ItemKind.AUDIO) {
-                    val mm = (elapsedSec / 60).toString().padStart(2, '0')
-                    val ss = (elapsedSec % 60).toString().padStart(2, '0')
-                    Text("$mm:$ss / 03:00", fontSize = 12.5.sp, color = colors.accentText)
-                    Button(onClick = { isPlaying = !isPlaying }) {
+                    val safeDuration = durationMs.coerceAtLeast(0L)
+                    val safePosition = positionMs.coerceIn(0L, if (safeDuration > 0L) safeDuration else positionMs.coerceAtLeast(0L))
+                    if (safeDuration > 0L) {
+                        Slider(
+                            value = safePosition.toFloat(),
+                            onValueChange = { onSeekTo(it.toLong()) },
+                            valueRange = 0f..safeDuration.toFloat(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Text(
+                        text = "${formatTime(safePosition)} / ${formatTime(safeDuration)}",
+                        fontSize = 12.5.sp,
+                        color = colors.accentText
+                    )
+                    Button(onClick = onTogglePlay) {
                         Text(if (isPlaying) "Tạm dừng" else "Phát ngay")
                     }
                 }
