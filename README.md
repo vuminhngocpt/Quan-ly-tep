@@ -8,5 +8,7 @@
  ## Tải Về 
   - tệp apk hiện chưa có cho người dùng chỉ có bản dew chưa hoàn thiện để test mọi tính năng đều chưa hoạt động
  ## Hãy Hỗ Trợ Tôi Hoàn Thiện Dự Án Này 
- - tôi có một mình nên làm không nhanh và sửa lỗi cũng mất quá nhiều thời gian dự án nếu lỗi quá nhiều tôi sẽ huỷ bỏ
- - một dự án có thể mất hàng tuần mới sửa được một số lỗi các bạn thông cảm chỉ cần tôi bị nhầm code dự án sẽ bị lỗi hoàn toàn khó mà khắc phục lại 🤕
+ - tôi có một mình nên làm không nhanh
+ - một số lỗi phải mất hàng tuần để fix vì quỹ thời gian của tôi không có nhiều 
+ - hãy gửi lỗi cho tôi hoặc hỗ trợ tôi qua email : vuminhngocpt@gmail.com
+ - cho tôi xin cốc cafe để có động lực làm , cảm ơn bạn trước nhóa 
