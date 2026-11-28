@@ -6,7 +6,7 @@
   - 28/11/2026 cập nhật bộ điều khiển usb otg cho phép đọc giữ liệu bộ nhớ usb otg
   - 29/11/2026 cập nhật trình phát nhạc mp3 cho phép phát âm thanh mp3 trực tiếp trên ứng dụng
  ## Tải Về 
-  - tệp apk hiện chưa có cho người dùng chỉ có bản dew chưa hoàn thiện để test mọi tính năng đều chưa hoạt động
+  - tệp apk mình sẽ cập nhật link sau bạn có thể tải trực tiếp từ Github bản mới nhất (lưu ý hãy xóa bản cũ vì mình sẽ không fix lỗi để cập nhật trực tiếp từ phiên bản cũ nếu còn bản cũ trên máy sẽ báo lỗi ngay khi cài)
  ## Hãy Hỗ Trợ Tôi Hoàn Thiện Dự Án Này 
  - tôi có một mình nên làm không nhanh
  - một số lỗi phải mất hàng tuần để fix vì quỹ thời gian của tôi không có nhiều 
