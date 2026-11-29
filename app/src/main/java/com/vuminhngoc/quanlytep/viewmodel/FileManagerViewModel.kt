@@ -311,6 +311,19 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(mediaPositionMs = clamped)
     }
 
+    fun releasePlayer() {
+        mainHandler.removeCallbacksAndMessages(null)
+        stopAudioTicker()
+        audioPlayer.setOnVideoSizeChangedListener(null)
+        audioPlayer.attachSurfaceHolder(null)
+        audioPlayer.stopAndRelease()
+        uiState = uiState.copy(
+            isAudioPlaying = false,
+            mediaPositionMs = 0L,
+            mediaDurationMs = 0L
+        )
+    }
+
     private fun archiveCacheKey(file: File): String =
         "${file.absolutePath}_${file.lastModified()}_${file.length()}"
 
@@ -1406,6 +1419,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
 
             val statusPrefix = "Đang giải nén \"${archive.name}\""
+            val targetSource = uiState.source
             uiState = uiState.copy(
                 archiveModalTarget = null,
                 archiveErrorMessage = null,
@@ -1552,6 +1566,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             operationLabel = null,
                             toastMessage = resultMsg
                         )
+                        if (ok) {
+                            refreshRealStorageMetadata(targetSource)
+                        }
                     }
                 }
             }.start()
@@ -1642,6 +1659,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val outFile = File(targetDir, finalFileName)
             val basePath = uiState.currentPath()
             val statusPrefix = "Đang nén \"$finalFileName\""
+            val targetSource = uiState.source
 
             uiState = uiState.copy(
                 showCompressModal = false,
@@ -1705,6 +1723,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         operationLabel = null,
                         toastMessage = msg
                     )
+                    if (created) {
+                        refreshRealStorageMetadata(targetSource)
+                    }
                 }
             }.start()
             return
@@ -1785,6 +1806,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             selectMode = false,
             toastMessage = msg
         )
+        if (isRealLocalSource() && failedCount < ids.size) {
+            refreshRealStorageMetadata(uiState.source)
+        }
     }
 
     fun setShowAllSources(show: Boolean) {
