@@ -3,7 +3,13 @@ package com.vuminhngoc.quanlytep.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +27,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +46,8 @@ import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
+import java.io.File
+import java.io.InputStream
 
 @Composable
 fun FileManagerDialogsHost(
@@ -205,6 +216,102 @@ fun FileManagerDialogsHost(
             onDismiss = { viewModel.setShowSettings(false) }
         )
     }
+}
+
+private fun calculateInSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
+    var inSampleSize = 1
+    if (height > reqHeight || width > reqWidth) {
+        val halfHeight = height / 2
+        val halfWidth = width / 2
+        while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize.coerceAtLeast(1)
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.preScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.preScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }.getOrDefault(bitmap)
+}
+
+private fun decodeBitmapFromStream(
+    openStream: () -> InputStream?,
+    openExifStream: () -> InputStream? = openStream,
+    maxDim: Int = 1600
+): ImageBitmap? {
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openStream()?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim, maxDim)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val rawBitmap = openStream()?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val orientation = runCatching {
+            openExifStream()?.use { exifStream ->
+                ExifInterface(exifStream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        applyExifOrientation(rawBitmap, orientation).asImageBitmap()
+    }.getOrNull()
+}
+
+private fun loadImageBitmap(context: Context, item: FileNode): ImageBitmap? {
+    val raw = item.realFilePath?.trim().orEmpty()
+    if (raw.startsWith("content://")) {
+        val uri = Uri.parse(raw)
+        return decodeBitmapFromStream(
+            openStream = { context.contentResolver.openInputStream(uri) },
+            openExifStream = { context.contentResolver.openInputStream(uri) }
+        )
+    }
+
+    val candidates = buildList {
+        if (raw.isNotEmpty()) {
+            add(File(raw))
+            if (raw.startsWith("/sdcard/")) {
+                add(File(raw.replaceFirst("/sdcard/", "/storage/emulated/0/")))
+            } else if (raw.startsWith("/storage/emulated/0/")) {
+                add(File(raw.replaceFirst("/storage/emulated/0/", "/sdcard/")))
+            }
+        }
+    }
+    val file = candidates.firstOrNull { it.exists() && it.isFile } ?: return null
+
+    return decodeBitmapFromStream(
+        openStream = { file.inputStream() },
+        openExifStream = { file.inputStream() }
+    )
 }
 
 @Composable
@@ -517,9 +624,15 @@ private fun MediaViewerDialog(
     onNext: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val colors = LocalExtendedColors.current
     val kind = item.detectKind()
     val resolvedPath = item.realFilePath?.takeIf { it.isNotBlank() } ?: item.name
+    val imageBitmap by remember(item.id, item.realFilePath, kind) {
+        mutableStateOf(
+            if (kind == ItemKind.IMAGE) loadImageBitmap(context, item) else null
+        )
+    }
 
     BaseModalCard(
         title = item.name,
@@ -539,53 +652,85 @@ private fun MediaViewerDialog(
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.surface2)
                 .border(1.dp, colors.border, RoundedCornerShape(14.dp))
-                .padding(18.dp),
+                .padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                ItemTypeBadge(kind = kind, modifier = Modifier.size(56.dp))
-                Text(
-                    text = item.name,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.text,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = resolvedPath,
-                    fontSize = 11.5.sp,
-                    color = colors.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                if (item.notes.isNotBlank()) {
+            if (kind == ItemKind.IMAGE && imageBitmap != null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        bitmap = imageBitmap!!,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp, max = 380.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
                     Text(
-                        text = item.notes,
-                        fontSize = 12.sp,
+                        text = resolvedPath,
+                        fontSize = 11.sp,
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center
                     )
                 }
-                if (kind == ItemKind.VIDEO || kind == ItemKind.AUDIO) {
-                    val safeDuration = durationMs.coerceAtLeast(0L)
-                    val safePosition = positionMs.coerceIn(0L, if (safeDuration > 0L) safeDuration else positionMs.coerceAtLeast(0L))
-                    if (safeDuration > 0L) {
-                        Slider(
-                            value = safePosition.toFloat(),
-                            onValueChange = { onSeekTo(it.toLong()) },
-                            valueRange = 0f..safeDuration.toFloat(),
-                            modifier = Modifier.fillMaxWidth()
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ItemTypeBadge(kind = kind, modifier = Modifier.size(56.dp))
+                    Text(
+                        text = item.name,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = resolvedPath,
+                        fontSize = 11.5.sp,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (kind == ItemKind.IMAGE) {
+                        Text(
+                            text = "Không thể giải mã trực tiếp ảnh từ đường dẫn này.",
+                            fontSize = 11.5.sp,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
                         )
                     }
-                    Text(
-                        text = "${formatTime(safePosition)} / ${formatTime(safeDuration)}",
-                        fontSize = 12.5.sp,
-                        color = colors.accentText
-                    )
-                    Button(onClick = onTogglePlay) {
-                        Text(if (isPlaying) "Tạm dừng" else "Phát ngay")
+                    if (item.notes.isNotBlank()) {
+                        Text(
+                            text = item.notes,
+                            fontSize = 12.sp,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (kind == ItemKind.VIDEO || kind == ItemKind.AUDIO) {
+                        val safeDuration = durationMs.coerceAtLeast(0L)
+                        val safePosition = positionMs.coerceIn(0L, if (safeDuration > 0L) safeDuration else positionMs.coerceAtLeast(0L))
+                        if (safeDuration > 0L) {
+                            Slider(
+                                value = safePosition.toFloat(),
+                                onValueChange = { onSeekTo(it.toLong()) },
+                                valueRange = 0f..safeDuration.toFloat(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Text(
+                            text = "${formatTime(safePosition)} / ${formatTime(safeDuration)}",
+                            fontSize = 12.5.sp,
+                            color = colors.accentText
+                        )
+                        Button(onClick = onTogglePlay) {
+                            Text(if (isPlaying) "Tạm dừng" else "Phát ngay")
+                        }
                     }
                 }
             }
