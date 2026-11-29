@@ -6,8 +6,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
-import androidx.exifinterface.media.ExifInterface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -273,7 +273,7 @@ private fun decodeBitmapFromStream(
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: return null
 
-        val orientation = runCatching {
+        val orientation = runCatching<Int> {
             openExifStream()?.use { exifStream ->
                 ExifInterface(exifStream).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
