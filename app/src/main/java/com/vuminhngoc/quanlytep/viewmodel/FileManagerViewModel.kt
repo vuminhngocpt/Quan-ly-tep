@@ -127,10 +127,12 @@ data class FileManagerUiState(
     }
 
     fun currentRawItems(): List<FileNode> {
-        if (settings.useRealDeviceStorage && (source == StorageSource.DEVICE || source == StorageSource.SD || source == StorageSource.OTG)) {
-            val targetDir = File(currentPath())
-            if (targetDir.exists() && targetDir.isDirectory) {
-                return SeedDataRepository.listRealAndroidDirectory(targetDir.absolutePath, settings.showHidden)
+        if (settings.useRealDeviceStorage) {
+            if (source in setOf(StorageSource.DEVICE, StorageSource.SD, StorageSource.OTG)) {
+                val targetDir = File(currentPath())
+                if (targetDir.exists() && targetDir.isDirectory) {
+                    return SeedDataRepository.listRealAndroidDirectory(targetDir.absolutePath, settings.showHidden)
+                }
             }
             return emptyList()
         }
@@ -216,6 +218,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         refreshRealStorageMetadata(StorageSource.DEVICE)
         refreshRealStorageMetadata(StorageSource.SD)
         refreshRealStorageMetadata(StorageSource.OTG)
+        refreshRealStorageMetadata(StorageSource.NAS)
+        refreshRealStorageMetadata(StorageSource.SMB)
+        refreshRealStorageMetadata(StorageSource.FTP)
     }
 
     private fun startAudioTicker() {
@@ -386,10 +391,22 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun refreshRealStorageMetadata(targetSource: StorageSource = uiState.source) {
         if (!uiState.settings.useRealDeviceStorage) return
-        if (targetSource !in setOf(StorageSource.DEVICE, StorageSource.SD, StorageSource.OTG)) return
 
         val baseMeta = uiState.storageMeta[targetSource]
             ?: SeedDataRepository.defaultMetadataMap(appContext).getValue(targetSource)
+
+        if (targetSource !in setOf(StorageSource.DEVICE, StorageSource.SD, StorageSource.OTG)) {
+            uiState = uiState.copy(
+                storageMeta = uiState.storageMeta + (
+                    targetSource to baseMeta.copy(
+                        usedBytes = 0L,
+                        totalBytes = 0L
+                    )
+                )
+            )
+            return
+        }
+
         val resolvedPath = resolveRealStoragePath(targetSource, baseMeta.path)
         val dir = File(resolvedPath)
 
