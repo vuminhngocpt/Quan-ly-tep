@@ -4,7 +4,7 @@
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
   - 27/11/2026 đã cập nhật bộ điều kiểm bộ nhớ máy và thẻ nhớ cho phép nén tệp zip , xoá , di chuyển ,loại bỏ giao diện đang dư thừa (các giao diện chuyên dụng để test đã được loại bỏ )
   - 28/11/2026 cập nhật bộ điều khiển usb otg cho phép đọc giữ liệu bộ nhớ usb otg
-  - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok , cập nhật modum mật mã cho tệp zip có thể giải nén tệp zip có mật khẩu 
+  - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok , cập nhật trình xem ảnh , cập nhật mật khẩu cho tệp zip
  ## Tải Về 
   - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
   - https://github.com/vuminhngocpt/Quan-ly-tep/actions
