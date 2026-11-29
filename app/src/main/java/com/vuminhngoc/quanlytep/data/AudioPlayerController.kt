@@ -4,12 +4,14 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.view.SurfaceHolder
 import java.io.File
 import java.util.Locale
 
 class AudioPlayerController(private val appContext: Context? = null) {
     private var mediaPlayer: MediaPlayer? = null
     private var currentSourceKey: String? = null
+    private var pendingHolder: SurfaceHolder? = null
 
     fun resolveAudioFile(
         realFilePath: String?,
@@ -66,6 +68,25 @@ class AudioPlayerController(private val appContext: Context? = null) {
         return String.format(Locale.ROOT, "%02d:%02d", mins, secs)
     }
 
+    fun attachSurfaceHolder(holder: SurfaceHolder?) {
+        pendingHolder = holder
+        val player = mediaPlayer ?: return
+        runCatching {
+            if (holder != null && holder.surface.isValid) {
+                player.setDisplay(holder)
+            } else if (holder == null) {
+                player.setDisplay(null)
+            }
+        }
+    }
+
+    private fun applyPendingDisplay(player: MediaPlayer) {
+        val holder = pendingHolder
+        if (holder != null && holder.surface.isValid) {
+            runCatching { player.setDisplay(holder) }
+        }
+    }
+
     fun togglePlayFile(
         file: File,
         onStateChanged: (
@@ -78,9 +99,12 @@ class AudioPlayerController(private val appContext: Context? = null) {
         val key = "file:${file.absolutePath}"
         try {
             if (currentSourceKey != key || mediaPlayer == null) {
+                val keepHolder = pendingHolder
                 stopAndRelease()
+                pendingHolder = keepHolder
                 val player = MediaPlayer().apply {
                     setDataSource(file.absolutePath)
+                    applyPendingDisplay(this)
                     prepare()
                     setOnCompletionListener { mp ->
                         val dur = mp.duration.coerceAtLeast(0).toLong()
@@ -98,6 +122,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 )
             } else {
                 val player = mediaPlayer!!
+                applyPendingDisplay(player)
                 val dur = player.duration.coerceAtLeast(0).toLong()
                 if (player.isPlaying) {
                     player.pause()
@@ -123,7 +148,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 false,
                 0L,
                 0L,
-                "Không thể phát tệp âm thanh: ${e.message ?: e.javaClass.simpleName}"
+                "Không thể phát tệp phương tiện: ${e.message ?: e.javaClass.simpleName}"
             )
         }
     }
@@ -145,9 +170,12 @@ class AudioPlayerController(private val appContext: Context? = null) {
         val key = "uri:$uri"
         try {
             if (currentSourceKey != key || mediaPlayer == null) {
+                val keepHolder = pendingHolder
                 stopAndRelease()
+                pendingHolder = keepHolder
                 val player = MediaPlayer().apply {
                     setDataSource(ctx, uri)
+                    applyPendingDisplay(this)
                     prepare()
                     setOnCompletionListener { mp ->
                         val dur = mp.duration.coerceAtLeast(0).toLong()
@@ -165,6 +193,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 )
             } else {
                 val player = mediaPlayer!!
+                applyPendingDisplay(player)
                 val dur = player.duration.coerceAtLeast(0).toLong()
                 if (player.isPlaying) {
                     player.pause()
@@ -190,7 +219,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 false,
                 0L,
                 0L,
-                "Không thể phát tệp âm thanh: ${e.message ?: e.javaClass.simpleName}"
+                "Không thể phát tệp phương tiện: ${e.message ?: e.javaClass.simpleName}"
             )
         }
     }
@@ -217,6 +246,9 @@ class AudioPlayerController(private val appContext: Context? = null) {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.stop()
             }
+        }
+        runCatching {
+            mediaPlayer?.setDisplay(null)
         }
         runCatching {
             mediaPlayer?.release()
