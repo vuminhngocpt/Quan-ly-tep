@@ -11,4 +11,4 @@
  - tôi có một mình nên làm không nhanh
  - một số lỗi phải mất hàng tuần để fix vì quỹ thời gian của tôi không có nhiều 
  - hãy gửi lỗi cho tôi hoặc hỗ trợ tôi qua email : vuminhngocpt@gmail.com
- - cho tôi xin cốc cafe để có động lực làm , cảm ơn bạn trước nhóa 
+ - cho tôi xin cốc cafe để có động lực làm , cảm ơn bạn trước nhóa [![IMG-5487.jpg](https://i.postimg.cc/ZRSVmVM8/IMG-5487.jpg)](https://postimg.cc/Z9wrFFZn)
