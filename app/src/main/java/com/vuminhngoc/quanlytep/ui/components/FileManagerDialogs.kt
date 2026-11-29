@@ -145,7 +145,9 @@ fun FileManagerDialogsHost(
             } else {
                 state.visibleSortedItems().take(2)
             },
-            onConfirm = { baseName, ext -> viewModel.confirmCompress(baseName, ext) },
+            onConfirm = { baseName, ext, password ->
+                viewModel.confirmCompress(baseName, ext, password)
+            },
             onDismiss = { viewModel.closeCompressModal() }
         )
     }
@@ -855,12 +857,14 @@ private fun ArchiveViewerDialog(
 private fun CompressDialog(
     sourceId: String,
     targets: List<FileNode>,
-    onConfirm: (String, String) -> Unit,
+    onConfirm: (String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("luu_tru_$sourceId") }
     val formats = listOf("zip", "tar", "tar.gz", "tgz", "7z", "rar")
     var selectedFormat by remember { mutableStateOf("zip") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
 
     BaseModalCard(
         title = "Nén tệp / thư mục",
@@ -869,7 +873,7 @@ private fun CompressDialog(
         footer = {
             OutlinedButton(onClick = onDismiss) { Text("Hủy") }
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { onConfirm(name, selectedFormat) }) { Text("Bắt đầu nén") }
+            Button(onClick = { onConfirm(name, selectedFormat, password) }) { Text("Bắt đầu nén") }
         }
     ) {
         OutlinedTextField(
@@ -891,6 +895,29 @@ private fun CompressDialog(
                     label = { Text(".$fmt") }
                 )
             }
+        }
+        if (selectedFormat == "zip") {
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Mật khẩu nén .zip (tùy chọn)") },
+                placeholder = { Text("Để trống nếu nén không mật khẩu") },
+                singleLine = true,
+                visualTransformation = if (showPassword) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showPassword) "Ẩn mật khẩu" else "Hiện mật khẩu"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
