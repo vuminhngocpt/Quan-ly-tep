@@ -984,6 +984,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         )
     }
 
+    private fun computeFileTreeBytes(target: File): Long {
+        if (!target.exists()) return 0L
+        if (target.isFile) return target.length().coerceAtLeast(0L)
+        var total = 0L
+        val children = target.listFiles() ?: return 0L
+        for (child in children) {
+            total += computeFileTreeBytes(child)
+        }
+        return total
+    }
+
     fun pasteClipboard() {
         val clip = uiState.clipboard ?: run {
             showToast("Bộ nhớ tạm trống. Hãy chọn mục và nhấn Sao chép hoặc Di chuyển.")
@@ -1004,14 +1015,18 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 .toMutableSet()
             val originBasePath = buildPathFromParts(clip.fromSource, clip.fromStack)
             val isMove = clip.mode == ClipboardMode.MOVE
+            val statusPrefix = if (isMove) {
+                "Đang di chuyển ${clip.items.size} mục"
+            } else {
+                "Đang sao chép ${clip.items.size} mục"
+            }
+            val targetSource = uiState.source
 
             uiState = uiState.copy(
                 longPressTarget = null,
-                toastMessage = if (isMove) {
-                    "Đang di chuyển ${clip.items.size} mục..."
-                } else {
-                    "Đang sao chép ${clip.items.size} mục..."
-                }
+                operationProgress = 0f,
+                operationLabel = "$statusPrefix • 0%",
+                toastMessage = "$statusPrefix (0%)"
             )
 
             Thread {
@@ -1048,6 +1063,34 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     }
                 }
 
+                val sourceEntries = clip.items.mapNotNull { node ->
+                    val srcFile = File(node.realFilePath ?: "$originBasePath/${node.name}")
+                    if (srcFile.exists()) {
+                        Pair(srcFile, computeFileTreeBytes(srcFile))
+                    } else {
+                        failCount++
+                        null
+                    }
+                }
+                val totalBytes = sourceEntries.sumOf { it.second }
+                val totalItems = sourceEntries.size.coerceAtLeast(1)
+                var copiedBytes = 0L
+                var completedItems = 0
+                var lastPct = -1
+
+                fun publishProgress(forceRatio: Float? = null) {
+                    val ratio = forceRatio ?: if (totalBytes > 0L) {
+                        (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                    } else {
+                        (completedItems.toFloat() / totalItems.toFloat()).coerceIn(0f, 0.99f)
+                    }
+                    val pct = (ratio * 100f).toInt()
+                    if (pct != lastPct || forceRatio != null) {
+                        lastPct = pct
+                        postProgress(ratio, statusPrefix)
+                    }
+                }
+
                 fun copyFileOrDir(src: File, dst: File): Boolean {
                     if (!src.exists()) return false
                     if (src.isDirectory) {
@@ -1061,22 +1104,24 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         return true
                     } else {
                         dst.parentFile?.mkdirs()
+                        val buf = ByteArray(65536)
                         BufferedInputStream(FileInputStream(src), 65536).use { input ->
                             BufferedOutputStream(FileOutputStream(dst), 65536).use { output ->
-                                input.copyTo(output, bufferSize = 65536)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    copiedBytes += n
+                                    publishProgress()
+                                }
                             }
                         }
                         return dst.exists()
                     }
                 }
 
-                for (node in clip.items) {
-                    val srcFile = File(node.realFilePath ?: "$originBasePath/${node.name}")
-                    if (!srcFile.exists()) {
-                        failCount++
-                        continue
-                    }
-                    val finalName = uniqueRealName(node.name, srcFile.isDirectory)
+                for ((srcFile, _) in sourceEntries) {
+                    val finalName = uniqueRealName(srcFile.name, srcFile.isDirectory)
                     val dstFile = File(destDir, finalName)
                     val copied = runCatching { copyFileOrDir(srcFile, dstFile) }.getOrDefault(false)
                     if (copied) {
@@ -1094,13 +1139,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         runCatching { if (dstFile.exists()) dstFile.deleteRecursively() }
                         failCount++
                     }
+                    completedItems++
+                    publishProgress()
                 }
 
                 val msg = when {
                     successCount > 0 && failCount == 0 && isMove ->
-                        "Đã di chuyển $successCount mục sang \"${destDir.name}\"."
+                        "Đã di chuyển $successCount mục sang \"${destDir.name}\" (100%)."
                     successCount > 0 && failCount == 0 ->
-                        "Đã sao chép $successCount mục sang \"${destDir.name}\"."
+                        "Đã sao chép $successCount mục sang \"${destDir.name}\" (100%)."
                     successCount > 0 ->
                         "Hoàn tất $successCount mục, lỗi $failCount mục (kiểm tra quyền bộ nhớ)."
                     else ->
@@ -1110,9 +1157,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     uiState = uiState.copy(
                         clipboard = if (isMove && successCount > 0) null else clip,
+                        operationProgress = null,
+                        operationLabel = null,
                         toastMessage = msg
                     )
-                    refreshRealStorageMetadata(uiState.source)
+                    refreshRealStorageMetadata(targetSource)
                 }
             }.start()
             return
@@ -1149,7 +1198,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             storageMeta = uiState.storageMeta + (uiState.source to updatedMeta),
             clipboard = if (clip.mode == ClipboardMode.MOVE) null else clip,
             longPressTarget = null,
-            toastMessage = "Đã dán ${inserted.size} mục$movedNote."
+            operationProgress = null,
+            operationLabel = null,
+            toastMessage = "Đã dán ${inserted.size} mục$movedNote (100%)."
         )
     }
 
