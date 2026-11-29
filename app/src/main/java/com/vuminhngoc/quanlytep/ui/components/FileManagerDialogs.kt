@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,12 +120,17 @@ fun FileManagerDialogsHost(
     state.archiveModalTarget?.let { target ->
         ArchiveViewerDialog(
             archive = target,
-            onExtract = { entries, intoSub, extractAll ->
+            requiresPassword = state.archiveRequiresPassword,
+            password = state.archivePassword,
+            errorMessage = state.archiveErrorMessage,
+            onPasswordChange = { viewModel.updateArchivePassword(it) },
+            onExtract = { entries, intoSub, extractAll, pwd ->
                 viewModel.extractArchive(
                     archive = target,
                     entries = entries,
                     intoSubfolder = intoSub,
-                    extractAll = extractAll
+                    extractAll = extractAll,
+                    passwordInput = pwd
                 )
             },
             onDismiss = { viewModel.closeArchiveModal() }
@@ -727,37 +734,82 @@ private fun DocumentViewerDialog(
 @Composable
 private fun ArchiveViewerDialog(
     archive: FileNode,
-    onExtract: (List<ArchiveEntryItem>, Boolean, Boolean) -> Unit,
+    requiresPassword: Boolean,
+    password: String,
+    errorMessage: String?,
+    onPasswordChange: (String) -> Unit,
+    onExtract: (List<ArchiveEntryItem>, Boolean, Boolean, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalExtendedColors.current
     val entries = remember(archive.id, archive.archiveEntries) {
-        archive.archiveEntries ?: listOf(
-            ArchiveEntryItem("noi_dung.txt", "1,4 KB"),
-            ArchiveEntryItem("cau_hinh.json", "900 B")
-        )
+        archive.archiveEntries ?: emptyList()
     }
     var filterText by remember { mutableStateOf("") }
     var intoSubfolder by remember { mutableStateOf(true) }
+    var showPassword by remember { mutableStateOf(false) }
     var selectedNames by remember(archive.id, entries) {
         mutableStateOf(entries.map { it.name }.toSet())
     }
+
+    val showPasswordField = requiresPassword ||
+        password.isNotEmpty() ||
+        (errorMessage?.contains("mật khẩu", ignoreCase = true) == true)
 
     val shown = entries.filter { filterText.isBlank() || it.name.contains(filterText, ignoreCase = true) }
 
     BaseModalCard(
         title = archive.name,
-        subtitle = "Tệp nén • ${entries.size} mục • ${archive.size}",
+        subtitle = "Tệp nén • ${entries.size} mục • ${archive.size}${if (requiresPassword) " • Có mật khẩu" else ""}",
         onDismiss = onDismiss,
         footer = {
-            OutlinedButton(onClick = {
-                onExtract(entries.filter { it.name in selectedNames }, intoSubfolder, false)
-            }) { Text("Giải nén mục chọn") }
+            OutlinedButton(
+                onClick = {
+                    onExtract(entries.filter { it.name in selectedNames }, intoSubfolder, false, password)
+                },
+                enabled = entries.isNotEmpty()
+            ) { Text("Giải nén mục chọn") }
             Spacer(Modifier.width(6.dp))
-            Button(onClick = {
-                onExtract(entries, intoSubfolder, true)
-            }) { Text("Giải nén tất cả") }
+            Button(
+                onClick = {
+                    onExtract(entries, intoSubfolder, true, password)
+                },
+                enabled = entries.isNotEmpty() || showPasswordField
+            ) { Text("Giải nén tất cả") }
         }
     ) {
+        if (showPasswordField) {
+            OutlinedTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                label = { Text("Mật khẩu tệp nén") },
+                placeholder = { Text("Nhập mật khẩu để giải nén...") },
+                singleLine = true,
+                visualTransformation = if (showPassword) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showPassword) "Ẩn mật khẩu" else "Hiện mật khẩu"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Text(
+                text = errorMessage,
+                fontSize = 12.sp,
+                color = colors.danger
+            )
+        }
+
         OutlinedTextField(
             value = filterText,
             onValueChange = { filterText = it },
@@ -793,7 +845,7 @@ private fun ArchiveViewerDialog(
                     )
                     Text(entry.name, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(entry.size, fontSize = 11.5.sp, color = LocalExtendedColors.current.textSecondary)
+                Text(entry.size, fontSize = 11.5.sp, color = colors.textSecondary)
             }
         }
     }
