@@ -31,6 +31,51 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
+private const val PREFS_NAME = "quan_ly_tep_settings_prefs"
+private const val KEY_THEME_MODE = "theme_mode"
+private const val KEY_SORT_BY = "sort_by"
+private const val KEY_SHOW_HIDDEN = "show_hidden"
+private const val KEY_SHOW_SIZE = "show_size"
+private const val KEY_COMPACT_MODE = "compact_mode"
+private const val KEY_CONFIRM_DELETE = "confirm_delete"
+private const val KEY_USE_REAL_STORAGE = "use_real_device_storage"
+
+private fun loadPersistedSettings(context: Context?): AppSettings {
+    val default = AppSettings()
+    val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return default
+
+    val themeMode = prefs.getString(KEY_THEME_MODE, null)?.let { raw ->
+        ThemeMode.entries.firstOrNull { it.name == raw }
+    } ?: default.themeMode
+
+    val sortBy = prefs.getString(KEY_SORT_BY, null)?.let { raw ->
+        SortOption.entries.firstOrNull { it.name == raw }
+    } ?: default.sortBy
+
+    return default.copy(
+        themeMode = themeMode,
+        sortBy = sortBy,
+        showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, default.showHidden),
+        showSize = prefs.getBoolean(KEY_SHOW_SIZE, default.showSize),
+        compactMode = prefs.getBoolean(KEY_COMPACT_MODE, default.compactMode),
+        confirmDelete = prefs.getBoolean(KEY_CONFIRM_DELETE, default.confirmDelete),
+        useRealDeviceStorage = prefs.getBoolean(KEY_USE_REAL_STORAGE, default.useRealDeviceStorage)
+    )
+}
+
+private fun persistSettings(context: Context?, settings: AppSettings) {
+    val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
+    prefs.edit()
+        .putString(KEY_THEME_MODE, settings.themeMode.name)
+        .putString(KEY_SORT_BY, settings.sortBy.name)
+        .putBoolean(KEY_SHOW_HIDDEN, settings.showHidden)
+        .putBoolean(KEY_SHOW_SIZE, settings.showSize)
+        .putBoolean(KEY_COMPACT_MODE, settings.compactMode)
+        .putBoolean(KEY_CONFIRM_DELETE, settings.confirmDelete)
+        .putBoolean(KEY_USE_REAL_STORAGE, settings.useRealDeviceStorage)
+        .apply()
+}
+
 data class FileManagerUiState(
     val source: StorageSource = StorageSource.DEVICE,
     val folderStack: List<FolderStep> = emptyList(),
@@ -138,8 +183,11 @@ private data class ZipScanResult(
 )
 
 class FileManagerViewModel(private val appContext: Context? = null) {
+    private val initialSettings = loadPersistedSettings(appContext)
+
     var uiState by mutableStateOf(
         FileManagerUiState(
+            settings = initialSettings,
             storageMeta = SeedDataRepository.defaultMetadataMap(appContext)
         )
     )
@@ -1800,8 +1848,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        uiState = uiState.copy(settings = transform(uiState.settings))
-        if (uiState.settings.useRealDeviceStorage) {
+        val updated = transform(uiState.settings)
+        uiState = uiState.copy(settings = updated)
+        persistSettings(appContext, updated)
+        if (updated.useRealDeviceStorage) {
             refreshRealStorageMetadata(uiState.source)
         }
     }
@@ -1811,12 +1861,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         audioPlayer.attachSurfaceHolder(null)
         audioPlayer.stopAndRelease()
         stopAudioTicker()
-        val keptTheme = uiState.settings.themeMode
+        val keptSettings = loadPersistedSettings(appContext).copy(themeMode = uiState.settings.themeMode)
+        persistSettings(appContext, keptSettings)
         val keptSource = uiState.source
         uiState = FileManagerUiState(
             source = keptSource,
             storageMeta = SeedDataRepository.defaultMetadataMap(appContext),
-            settings = AppSettings(themeMode = keptTheme),
+            settings = keptSettings,
             toastMessage = "Đã khôi phục dữ liệu mẫu cho cả 6 nguồn lưu trữ."
         )
     }
