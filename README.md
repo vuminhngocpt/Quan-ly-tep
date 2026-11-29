@@ -6,6 +6,8 @@
   - 28/11/2026 cập nhật bộ điều khiển usb otg cho phép đọc giữ liệu bộ nhớ usb otg
   - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok
  ## Tải Về 
+  - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
+  - https://github.com/vuminhngocpt/Quan-ly-tep/actions
   - tệp apk mình sẽ cập nhật link sau bạn có thể tải trực tiếp từ Github bản mới nhất (lưu ý hãy xóa bản cũ vì mình sẽ không fix lỗi để cập nhật trực tiếp từ phiên bản cũ nếu còn bản cũ trên máy sẽ báo lỗi ngay khi cài)
  ## Hãy Hỗ Trợ Tôi Hoàn Thiện Dự Án Này 
  - tôi có một mình nên làm không nhanh
