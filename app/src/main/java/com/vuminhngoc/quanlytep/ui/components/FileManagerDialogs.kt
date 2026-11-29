@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vuminhngoc.quanlytep.data.SeedDataRepository
@@ -111,6 +114,8 @@ fun FileManagerDialogsHost(
             positionMs = state.mediaPositionMs,
             durationMs = state.mediaDurationMs,
             formatTime = { ms -> viewModel.formatMediaTime(ms) },
+            onAttachSurface = { holder -> viewModel.attachMediaSurface(holder) },
+            onBindVideoSizeListener = { listener -> viewModel.setVideoSizeListener(listener) },
             onTogglePlay = { viewModel.toggleAudioPlayback() },
             onSeekTo = { pos -> viewModel.seekAudioTo(pos) },
             onPrev = { viewModel.navigateMedia(-1) },
@@ -618,6 +623,8 @@ private fun MediaViewerDialog(
     positionMs: Long,
     durationMs: Long,
     formatTime: (Long) -> String,
+    onAttachSurface: (SurfaceHolder?) -> Unit,
+    onBindVideoSizeListener: (((width: Int, height: Int) -> Unit)?) -> Unit,
     onTogglePlay: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onPrev: () -> Unit,
@@ -632,6 +639,21 @@ private fun MediaViewerDialog(
         mutableStateOf(
             if (kind == ItemKind.IMAGE) loadImageBitmap(context, item) else null
         )
+    }
+    var videoRatio by remember(item.id) { mutableFloatStateOf(16f / 9f) }
+
+    DisposableEffect(item.id, kind) {
+        if (kind == ItemKind.VIDEO) {
+            onBindVideoSizeListener { w, h ->
+                if (w > 0 && h > 0) {
+                    videoRatio = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.5f)
+                }
+            }
+        }
+        onDispose {
+            onBindVideoSizeListener(null)
+            onAttachSurface(null)
+        }
     }
 
     BaseModalCard(
@@ -683,7 +705,46 @@ private fun MediaViewerDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    ItemTypeBadge(kind = kind, modifier = Modifier.size(56.dp))
+                    if (kind == ItemKind.VIDEO) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(videoRatio)
+                                .heightIn(min = 170.dp, max = 300.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    SurfaceView(ctx).apply {
+                                        holder.addCallback(object : SurfaceHolder.Callback {
+                                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                                onAttachSurface(holder)
+                                            }
+
+                                            override fun surfaceChanged(
+                                                holder: SurfaceHolder,
+                                                format: Int,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                onAttachSurface(holder)
+                                            }
+
+                                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                                onAttachSurface(null)
+                                            }
+                                        })
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        ItemTypeBadge(kind = kind, modifier = Modifier.size(56.dp))
+                    }
+
                     Text(
                         text = item.name,
                         fontWeight = FontWeight.Bold,
@@ -714,7 +775,10 @@ private fun MediaViewerDialog(
                     }
                     if (kind == ItemKind.VIDEO || kind == ItemKind.AUDIO) {
                         val safeDuration = durationMs.coerceAtLeast(0L)
-                        val safePosition = positionMs.coerceIn(0L, if (safeDuration > 0L) safeDuration else positionMs.coerceAtLeast(0L))
+                        val safePosition = positionMs.coerceIn(
+                            0L,
+                            if (safeDuration > 0L) safeDuration else positionMs.coerceAtLeast(0L)
+                        )
                         if (safeDuration > 0L) {
                             Slider(
                                 value = safePosition.toFloat(),
