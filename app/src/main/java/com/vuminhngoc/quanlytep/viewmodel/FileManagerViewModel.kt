@@ -90,6 +90,7 @@ data class FileManagerUiState(
     val settings: AppSettings = AppSettings(),
     val storageMeta: Map<StorageSource, StorageMetadata> = SeedDataRepository.defaultMetadataMap(),
     val profiles: Map<StorageSource, List<NetworkProfile>> = SeedDataRepository.defaultProfilesMap(),
+    val networkPasswords: Map<StorageSource, String> = emptyMap(),
     val trees: Map<StorageSource, List<FileNode>> = SeedDataRepository.buildAllSeedTrees(),
     val toastMessage: String? = null,
     val operationProgress: Float? = null,
@@ -1902,18 +1903,20 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         port: String,
         mode: String,
         user: String,
-        encoding: String
+        encoding: String,
+        password: String = ""
     ) {
         val base = uiState.storageMeta[source] ?: SeedDataRepository.defaultMetadataMap(appContext).getValue(source)
         val finalHost = host.trim().ifBlank { source.defaultHost }
         val finalPath = path.trim().ifBlank { source.defaultPath }
         val finalPort = port.trim().ifBlank { source.defaultPort }
+        val finalUser = user.trim().ifBlank { "admin" }
         val updatedMeta = base.copy(
             host = finalHost,
             path = finalPath,
             port = finalPort,
             mode = mode,
-            user = user.trim().ifBlank { "admin" },
+            user = finalUser,
             encoding = encoding,
             shortTag = "${source.label} • $finalHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}"
         )
@@ -1923,16 +1926,18 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             path = finalPath,
             port = finalPort,
             mode = mode,
-            user = updatedMeta.user,
+            user = finalUser,
             encoding = encoding
         )
         uiState = uiState.copy(
             storageMeta = uiState.storageMeta + (source to updatedMeta),
             profiles = uiState.profiles + (source to listOf(newProfile)),
+            networkPasswords = uiState.networkPasswords + (source to password),
             networkModalSource = null
         )
         setSource(source, recordHistory = true)
-        showToast("Đã kết nối ${source.label} ($finalHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}).")
+        val authNote = if (password.isNotEmpty()) " • có mật khẩu" else ""
+        showToast("Đã kết nối ${source.label} ($finalHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}$authNote).")
     }
 
     fun setShowSettings(show: Boolean) {
