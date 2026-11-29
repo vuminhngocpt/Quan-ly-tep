@@ -1,5 +1,6 @@
 package com.vuminhngoc.quanlytep.ui
 
+import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +42,7 @@ import kotlinx.coroutines.delay
 fun FileManagerScreen(viewModel: FileManagerViewModel) {
     val state = viewModel.uiState
     val colors = LocalExtendedColors.current
+    val activity = LocalContext.current as? Activity
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isMultiBarDismissed by remember { mutableStateOf(false) }
 
@@ -175,6 +178,28 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                             DropdownMenuItem(
                                 text = { Text("Cài đặt") },
                                 onClick = { showOverflowMenu = false; viewModel.setShowSettings(true) }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Thoát ứng dụng",
+                                        color = colors.danger,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ExitToApp,
+                                        contentDescription = null,
+                                        tint = colors.danger
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.releasePlayer()
+                                    activity?.finishAffinity()
+                                }
                             )
                         }
                     }
