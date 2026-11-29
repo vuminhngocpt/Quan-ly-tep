@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.view.SurfaceHolder
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -180,17 +181,25 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun formatMediaTime(ms: Long): String = audioPlayer.formatDuration(ms)
 
+    fun attachMediaSurface(holder: SurfaceHolder?) {
+        audioPlayer.attachSurfaceHolder(holder)
+    }
+
+    fun setVideoSizeListener(listener: ((width: Int, height: Int) -> Unit)?) {
+        audioPlayer.setOnVideoSizeChangedListener(listener)
+    }
+
     private fun prepareMediaModal(item: FileNode) {
         audioPlayer.stopAndRelease()
         stopAudioTicker()
 
-        val initialDurationMs = if (item.detectKind() == ItemKind.AUDIO) {
+        val initialDurationMs = if (item.detectKind() in setOf(ItemKind.AUDIO, ItemKind.VIDEO)) {
             val raw = item.realFilePath?.takeIf { it.isNotBlank() }
             if (raw != null && raw.startsWith("content://")) {
                 audioPlayer.readDurationMs(Uri.parse(raw))
             } else {
-                val audioFile = audioPlayer.resolveAudioFile(raw, uiState.currentPath(), item.name)
-                audioFile?.let { audioPlayer.readDurationMs(it) } ?: 0L
+                val mediaFile = audioPlayer.resolveAudioFile(raw, uiState.currentPath(), item.name)
+                mediaFile?.let { audioPlayer.readDurationMs(it) } ?: 0L
             }
         } else {
             0L
@@ -206,7 +215,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun toggleAudioPlayback() {
         val target = uiState.mediaModalTarget ?: return
-        if (target.detectKind() != ItemKind.AUDIO) return
+        if (target.detectKind() !in setOf(ItemKind.AUDIO, ItemKind.VIDEO)) return
 
         val rawPath = target.realFilePath?.takeIf { it.isNotBlank() }
         val onResult: (Boolean, Long, Long, String?) -> Unit = { playing, posMs, durMs, error ->
@@ -239,17 +248,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
 
-        val audioFile = audioPlayer.resolveAudioFile(rawPath, uiState.currentPath(), target.name)
-        if (audioFile == null || !audioFile.exists()) {
-            showToast("Không tìm thấy tệp âm thanh trên thiết bị: ${target.name}")
+        val mediaFile = audioPlayer.resolveAudioFile(rawPath, uiState.currentPath(), target.name)
+        if (mediaFile == null || !mediaFile.exists()) {
+            showToast("Không tìm thấy tệp phương tiện trên thiết bị: ${target.name}")
             return
         }
 
-        audioPlayer.togglePlayFile(audioFile, onResult)
+        audioPlayer.togglePlayFile(mediaFile, onResult)
     }
 
     fun seekAudioTo(positionMs: Long) {
-        if (uiState.mediaModalTarget?.detectKind() != ItemKind.AUDIO) return
+        if (uiState.mediaModalTarget?.detectKind() !in setOf(ItemKind.AUDIO, ItemKind.VIDEO)) return
         val clamped = audioPlayer.seekTo(positionMs)
         uiState = uiState.copy(mediaPositionMs = clamped)
     }
@@ -1208,6 +1217,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun closeMediaModal() {
+        audioPlayer.setOnVideoSizeChangedListener(null)
+        audioPlayer.attachSurfaceHolder(null)
         audioPlayer.stopAndRelease()
         stopAudioTicker()
         uiState = uiState.copy(
@@ -1796,6 +1807,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun restoreDemoData() {
+        audioPlayer.setOnVideoSizeChangedListener(null)
+        audioPlayer.attachSurfaceHolder(null)
         audioPlayer.stopAndRelease()
         stopAudioTicker()
         val keptTheme = uiState.settings.themeMode
