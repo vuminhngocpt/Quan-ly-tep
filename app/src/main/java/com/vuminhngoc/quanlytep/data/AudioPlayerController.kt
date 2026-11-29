@@ -12,6 +12,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
     private var mediaPlayer: MediaPlayer? = null
     private var currentSourceKey: String? = null
     private var pendingHolder: SurfaceHolder? = null
+    private var videoSizeListener: ((width: Int, height: Int) -> Unit)? = null
 
     fun resolveAudioFile(
         realFilePath: String?,
@@ -68,6 +69,21 @@ class AudioPlayerController(private val appContext: Context? = null) {
         return String.format(Locale.ROOT, "%02d:%02d", mins, secs)
     }
 
+    fun setOnVideoSizeChangedListener(listener: ((width: Int, height: Int) -> Unit)?) {
+        videoSizeListener = listener
+        val player = mediaPlayer ?: return
+        if (listener != null) {
+            player.setOnVideoSizeChangedListener { _, w, h ->
+                listener(w, h)
+            }
+            if (player.videoWidth > 0 && player.videoHeight > 0) {
+                listener(player.videoWidth, player.videoHeight)
+            }
+        } else {
+            player.setOnVideoSizeChangedListener(null)
+        }
+    }
+
     fun attachSurfaceHolder(holder: SurfaceHolder?) {
         pendingHolder = holder
         val player = mediaPlayer ?: return
@@ -80,10 +96,18 @@ class AudioPlayerController(private val appContext: Context? = null) {
         }
     }
 
-    private fun applyPendingDisplay(player: MediaPlayer) {
+    private fun applyCallbacksAndDisplay(player: MediaPlayer) {
         val holder = pendingHolder
         if (holder != null && holder.surface.isValid) {
             runCatching { player.setDisplay(holder) }
+        }
+        videoSizeListener?.let { listener ->
+            player.setOnVideoSizeChangedListener { _, w, h ->
+                listener(w, h)
+            }
+            if (player.videoWidth > 0 && player.videoHeight > 0) {
+                listener(player.videoWidth, player.videoHeight)
+            }
         }
     }
 
@@ -100,11 +124,14 @@ class AudioPlayerController(private val appContext: Context? = null) {
         try {
             if (currentSourceKey != key || mediaPlayer == null) {
                 val keepHolder = pendingHolder
+                val keepSizeListener = videoSizeListener
                 stopAndRelease()
                 pendingHolder = keepHolder
+                videoSizeListener = keepSizeListener
+
                 val player = MediaPlayer().apply {
                     setDataSource(file.absolutePath)
-                    applyPendingDisplay(this)
+                    applyCallbacksAndDisplay(this)
                     prepare()
                     setOnCompletionListener { mp ->
                         val dur = mp.duration.coerceAtLeast(0).toLong()
@@ -122,7 +149,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 )
             } else {
                 val player = mediaPlayer!!
-                applyPendingDisplay(player)
+                applyCallbacksAndDisplay(player)
                 val dur = player.duration.coerceAtLeast(0).toLong()
                 if (player.isPlaying) {
                     player.pause()
@@ -171,11 +198,14 @@ class AudioPlayerController(private val appContext: Context? = null) {
         try {
             if (currentSourceKey != key || mediaPlayer == null) {
                 val keepHolder = pendingHolder
+                val keepSizeListener = videoSizeListener
                 stopAndRelease()
                 pendingHolder = keepHolder
+                videoSizeListener = keepSizeListener
+
                 val player = MediaPlayer().apply {
                     setDataSource(ctx, uri)
-                    applyPendingDisplay(this)
+                    applyCallbacksAndDisplay(this)
                     prepare()
                     setOnCompletionListener { mp ->
                         val dur = mp.duration.coerceAtLeast(0).toLong()
@@ -193,7 +223,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
                 )
             } else {
                 val player = mediaPlayer!!
-                applyPendingDisplay(player)
+                applyCallbacksAndDisplay(player)
                 val dur = player.duration.coerceAtLeast(0).toLong()
                 if (player.isPlaying) {
                     player.pause()
@@ -243,6 +273,7 @@ class AudioPlayerController(private val appContext: Context? = null) {
 
     fun stopAndRelease() {
         runCatching {
+            mediaPlayer?.setOnVideoSizeChangedListener(null)
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.stop()
             }
