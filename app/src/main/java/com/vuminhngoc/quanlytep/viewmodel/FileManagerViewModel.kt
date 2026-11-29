@@ -14,6 +14,11 @@ import com.vuminhngoc.quanlytep.data.SeedDataRepository
 import com.vuminhngoc.quanlytep.model.*
 import net.lingala.zip4j.ZipFile as Zip4jFile
 import net.lingala.zip4j.exception.ZipException
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.AesKeyStrength
+import net.lingala.zip4j.model.enums.CompressionLevel
+import net.lingala.zip4j.model.enums.CompressionMethod
+import net.lingala.zip4j.model.enums.EncryptionMethod
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -24,8 +29,6 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 data class FileManagerUiState(
     val source: StorageSource = StorageSource.DEVICE,
@@ -532,8 +535,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         } catch (ze: ZipException) {
             ZipScanResult(
                 entries = emptyList(),
-                isEncrypted = true,
-                errorMessage = "Không thể mở cấu trúc ZIP (${ze.message ?: "tệp có thể bị mã hóa hoặc không phải ZIP"})."
+                isEncrypted = false,
+                errorMessage = "Không thể mở cấu trúc ZIP (${ze.message ?: "tệp có thể bị hỏng hoặc không phải định dạng ZIP"})."
             )
         } catch (e: Exception) {
             ZipScanResult(
@@ -1300,8 +1303,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 val zfCheck = runCatching { Zip4jFile(archiveFile) }.getOrNull()
                 val needsPassword = zfCheck?.isEncrypted == true || uiState.archiveRequiresPassword
                 if (needsPassword && passwordInput.isEmpty()) {
+                    val currentEntries = archive.archiveEntries.orEmpty().ifEmpty {
+                        uiState.archiveModalTarget?.archiveEntries.orEmpty()
+                    }
                     uiState = uiState.copy(
-                        archiveModalTarget = archive,
+                        archiveModalTarget = archive.copy(archiveEntries = currentEntries),
                         archiveRequiresPassword = true,
                         archiveErrorMessage = "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu trước khi giải nén.",
                         toastMessage = "Vui lòng nhập mật khẩu tệp nén."
@@ -1542,7 +1548,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(showCompressModal = false)
     }
 
-    fun confirmCompress(baseNameInput: String, ext: String) {
+    fun confirmCompress(baseNameInput: String, ext: String, password: String = "") {
         val cur = uiState.currentRawItems().toMutableList()
         val chosen = if (uiState.selectedIds.isNotEmpty()) {
             cur.filter { it.id in uiState.selectedIds }
@@ -1589,60 +1595,48 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             Thread {
                 val created = runCatching {
-                    fun calcTotalBytes(file: File): Long {
-                        if (!file.exists()) return 0L
-                        if (file.isFile) return file.length()
-                        return file.listFiles()?.sumOf { calcTotalBytes(it) } ?: 0L
-                    }
-
                     val sourceFiles = chosen.mapNotNull { node ->
                         val f = File(node.realFilePath ?: "$basePath/${node.name}")
                         if (f.exists()) f else null
                     }
-                    val totalBytes = sourceFiles.sumOf { calcTotalBytes(it) }.coerceAtLeast(1L)
-                    var writtenBytes = 0L
-                    var lastPct = -1
-                    val buf = ByteArray(65536)
+                    if (sourceFiles.isEmpty()) return@runCatching false
 
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile), 65536)).use { zos ->
-                        fun addToZip(src: File, entryPrefix: String) {
-                            if (!src.exists()) return
-                            if (src.isDirectory) {
-                                val dirEntryName = if (entryPrefix.endsWith("/")) entryPrefix else "$entryPrefix/"
-                                zos.putNextEntry(ZipEntry(dirEntryName))
-                                zos.closeEntry()
-                                src.listFiles()?.forEach { child ->
-                                    addToZip(child, "$dirEntryName${child.name}")
-                                }
-                            } else {
-                                zos.putNextEntry(ZipEntry(entryPrefix))
-                                BufferedInputStream(FileInputStream(src), 65536).use { input ->
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        zos.write(buf, 0, n)
-                                        writtenBytes += n
-                                        val pct = ((writtenBytes.toFloat() / totalBytes.toFloat()) * 100f)
-                                            .toInt()
-                                            .coerceIn(0, 99)
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            postProgress(pct / 100f, statusPrefix)
-                                        }
-                                    }
-                                }
-                                zos.closeEntry()
-                            }
-                        }
-                        for (srcFile in sourceFiles) {
-                            addToZip(srcFile, srcFile.name)
+                    val usePassword = password.isNotEmpty()
+                    val baseParams = ZipParameters().apply {
+                        compressionMethod = CompressionMethod.DEFLATE
+                        compressionLevel = CompressionLevel.NORMAL
+                        if (usePassword) {
+                            isEncryptFiles = true
+                            encryptionMethod = EncryptionMethod.AES
+                            aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
                         }
                     }
-                    outFile.exists()
+
+                    val zf = if (usePassword) {
+                        Zip4jFile(outFile, password.toCharArray())
+                    } else {
+                        Zip4jFile(outFile)
+                    }
+
+                    postProgress(0.25f, statusPrefix)
+                    sourceFiles.forEachIndexed { i, srcFile ->
+                        if (srcFile.isDirectory) {
+                            zf.addFolder(srcFile, baseParams)
+                        } else {
+                            zf.addFile(srcFile, baseParams)
+                        }
+                        val pct = 25f + (((i + 1).toFloat() / sourceFiles.size.toFloat()) * 70f)
+                        postProgress(pct / 100f, statusPrefix)
+                    }
+                    outFile.exists() && outFile.length() > 0L
                 }.getOrDefault(false)
 
                 val msg = if (created) {
-                    "Đã nén thành \"$finalFileName\" (100%)."
+                    if (password.isNotEmpty()) {
+                        "Đã nén có mật khẩu thành \"$finalFileName\" (100%)."
+                    } else {
+                        "Đã nén thành \"$finalFileName\" (100%)."
+                    }
                 } else {
                     "Nén thất bại. Kiểm tra quyền bộ nhớ hoặc dung lượng trống."
                 }
@@ -1662,7 +1656,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             name = fileName,
             isFolder = false,
             size = "4,4 MB",
-            notes = "Nén ${chosen.size} mục (.$ext)",
+            notes = if (password.isNotEmpty()) "Nén có mật khẩu ${chosen.size} mục (.$ext)" else "Nén ${chosen.size} mục (.$ext)",
             archiveEntries = chosen.map { ArchiveEntryItem(it.name, it.size.ifBlank { "1,0 MB" }, it.isFolder) }
         )
         cur.add(0, archiveNode)
