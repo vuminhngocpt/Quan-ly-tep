@@ -1032,10 +1032,9 @@ private fun DocumentViewerDialog(
 
     val pdfResult by produceState<PdfRenderedPageResult?>(
         initialValue = null,
-        key1 = item.id,
+        key1 = item.id to pdfPageIdx,
         key2 = item.realFilePath,
-        key3 = pdfPageIdx,
-        key4 = isPdf
+        key3 = isPdf
     ) {
         if (!isPdf) {
             value = null
