@@ -1696,9 +1696,9 @@ private fun SettingsDialog(
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("Quản lý tệp (Android)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("Phát triển : Vũ Minh Ngọc", fontSize = 12.sp, color = colors.textSecondary)
-                Text("Email : vuminhngocpt@gmail.com", fontSize = 12.sp, color = colors.accentText)
-                Text("GitHub : github.com/vuminhngocpt", fontSize = 12.sp, color = colors.accentText)
+                Text("Phát triển: Vũ Minh Ngọc", fontSize = 12.sp, color = colors.textSecondary)
+                Text("Email: vuminhngocpt@gmail.com", fontSize = 12.sp, color = colors.accentText)
+                Text("GitHub: github.com/vuminhngocpt", fontSize = 12.sp, color = colors.accentText)
             }
         }
     }
