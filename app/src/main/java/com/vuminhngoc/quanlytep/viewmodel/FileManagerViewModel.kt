@@ -11,7 +11,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.vuminhngoc.quanlytep.data.AudioPlayerController
 import com.vuminhngoc.quanlytep.data.FileDetailReader
+import com.vuminhngoc.quanlytep.data.FtpRemoteSession
+import com.vuminhngoc.quanlytep.data.RemoteSession
 import com.vuminhngoc.quanlytep.data.SeedDataRepository
+import com.vuminhngoc.quanlytep.data.SmbRemoteSession
 import com.vuminhngoc.quanlytep.model.*
 import net.lingala.zip4j.ZipFile as Zip4jFile
 import net.lingala.zip4j.exception.ZipException
@@ -26,8 +29,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -138,6 +139,9 @@ data class FileManagerUiState(
                     return SeedDataRepository.listRealAndroidDirectory(targetDir.absolutePath, settings.showHidden)
                 }
             }
+            if (source.isNetwork && source in connectedSources) {
+                return trees[source].orEmpty()
+            }
             return emptyList()
         }
         var list = trees[source].orEmpty()
@@ -203,6 +207,63 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private val archiveEntriesCache = ConcurrentHashMap<String, List<ArchiveEntryItem>>()
     private val archiveEncryptedCache = ConcurrentHashMap<String, Boolean>()
     private val audioPlayer = AudioPlayerController(appContext)
+
+    private var activeRemoteSource: StorageSource? = null
+    private var activeRemoteSession: RemoteSession? = null
+
+    private fun closeActiveRemoteSession() {
+        val session = activeRemoteSession
+        activeRemoteSession = null
+        activeRemoteSource = null
+        if (session != null) {
+            Thread { runCatching { session.close() } }.start()
+        }
+    }
+
+    private fun buildRemoteSession(
+        source: StorageSource,
+        host: String,
+        path: String,
+        port: Int,
+        mode: String,
+        user: String,
+        encoding: String,
+        password: String
+    ): Pair<RemoteSession?, Pair<Boolean, String>> {
+        return when (source) {
+            StorageSource.FTP -> {
+                val passive = !mode.contains("active", ignoreCase = true)
+                val ftp = FtpRemoteSession(
+                    host = host,
+                    port = port,
+                    user = user,
+                    password = password,
+                    passiveMode = passive,
+                    encoding = encoding
+                )
+                val status = ftp.connectAndLogin()
+                if (status.first) ftp to status else {
+                    ftp.close()
+                    null to status
+                }
+            }
+            StorageSource.SMB, StorageSource.NAS -> {
+                val smb = SmbRemoteSession(
+                    host = host,
+                    port = port,
+                    rawShareOrPath = path,
+                    user = user,
+                    password = password
+                )
+                val status = smb.connectAndAuthenticate()
+                if (status.first) smb to status else {
+                    smb.close()
+                    null to status
+                }
+            }
+            else -> null to (false to "Nguồn ${source.label} không hỗ trợ kết nối mạng từ xa.")
+        }
+    }
 
     private val audioTicker = object : Runnable {
         override fun run() {
@@ -321,6 +382,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun releasePlayer() {
+        closeActiveRemoteSession()
         mainHandler.removeCallbacksAndMessages(null)
         stopAudioTicker()
         audioPlayer.setOnVideoSizeChangedListener(null)
@@ -456,6 +518,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun setSource(source: StorageSource, recordHistory: Boolean = true) {
+        if (activeRemoteSource != null && activeRemoteSource != source) {
+            closeActiveRemoteSession()
+        }
+
         val baseHist = if (recordHistory) {
             val sub = uiState.history.take(uiState.historyIndex + 1)
             val snap = HistoryEntry(source, emptyList())
@@ -477,6 +543,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val nextIdx = uiState.historyIndex + delta
         if (nextIdx !in uiState.history.indices) return
         val entry = uiState.history[nextIdx]
+        if (activeRemoteSource != null && activeRemoteSource != entry.source) {
+            closeActiveRemoteSession()
+        }
         uiState = uiState.copy(
             source = entry.source,
             folderStack = entry.folderStack,
@@ -840,6 +909,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     history = nextHist,
                     historyIndex = nextHist.lastIndex
                 )
+                if (uiState.source.isNetwork && uiState.source in uiState.connectedSources) {
+                    val targetPath = item.realFilePath ?: nextStack.joinToString("/") { it.name }
+                    refreshRemoteDirectory(uiState.source, targetPath)
+                }
             }
             ItemKind.ARCHIVE -> {
                 val isZip = item.name.endsWith(".zip", ignoreCase = true)
@@ -1899,45 +1972,33 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(networkModalSource = null)
     }
 
-    private fun testTcpReachable(host: String, port: Int, timeoutMs: Int = 2500): Boolean {
-        return runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-                true
+    private fun refreshRemoteDirectory(source: StorageSource, remotePath: String) {
+        val session = activeRemoteSession
+        if (session == null || activeRemoteSource != source) return
+        val showHidden = uiState.settings.showHidden
+        Thread {
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    session.listDirectory(remotePath, showHidden)
+                }
+            }.onSuccess { nodes ->
+                mainHandler.post {
+                    if (uiState.source == source) {
+                        uiState = uiState.copy(
+                            trees = uiState.trees + (source to nodes)
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    if (uiState.source == source) {
+                        uiState = uiState.copy(
+                            toastMessage = "Lỗi tải thư mục từ xa: ${err.message ?: err.javaClass.simpleName}"
+                        )
+                    }
+                }
             }
-        }.getOrDefault(false)
-    }
-
-    private fun verifyNetworkConnection(
-        source: StorageSource,
-        host: String,
-        portStr: String,
-        user: String,
-        password: String
-    ): Pair<Boolean, String> {
-        if (host.isBlank()) {
-            return false to "Vui lòng nhập địa chỉ IP hoặc Hostname cho ${source.label}."
-        }
-        val port = portStr.toIntOrNull()
-        if (port == null || port !in 1..65535) {
-            return false to "Cổng kết nối không hợp lệ (${portStr.ifBlank { "trống" }})."
-        }
-        if (user.isNotBlank() && password.isBlank()) {
-            return false to "Vui lòng nhập mật khẩu cho tài khoản \"$user\"."
-        }
-
-        val reachable = testTcpReachable(host, port)
-        if (!reachable) {
-            return false to "Không thể kết nối tới ${source.label} ($host:$port). Kiểm tra địa chỉ IP, cổng hoặc mạng."
-        }
-
-        // Khi có mật khẩu nhưng chưa tích hợp client giao thức (FTP / SMB / WebDAV),
-        // không báo "Đã kết nối" giả vì chưa xác thực mật khẩu với máy chủ.
-        if (password.isNotEmpty()) {
-            return false to "Đã tới được $host:$port nhưng chưa xác thực được mật khẩu ${source.label} (chưa tích hợp xác thực giao thức ${source.label})."
-        }
-
-        return true to "Đã kết nối tới ${source.label} ($host:$port)."
+        }.start()
     }
 
     fun saveNetworkConfig(
@@ -1976,32 +2037,84 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             encoding = encoding
         )
 
+        closeActiveRemoteSession()
+
         uiState = uiState.copy(
             storageMeta = uiState.storageMeta + (source to updatedMeta),
             profiles = uiState.profiles + (source to listOf(newProfile)),
             networkPasswords = uiState.networkPasswords + (source to password),
             connectedSources = uiState.connectedSources - source,
             networkModalSource = null,
-            toastMessage = "Đang kiểm tra kết nối ${source.label} ($finalHost:$finalPort)..."
+            toastMessage = "Đang kết nối ${source.label} ($finalHost:$finalPort)..."
         )
         setSource(source, recordHistory = true)
 
+        val portInt = finalPort.toIntOrNull()
+        val showHidden = uiState.settings.showHidden
+
         Thread {
-            val (verified, statusMsg) = verifyNetworkConnection(
+            if (finalHost.isBlank() || portInt == null || portInt !in 1..65535) {
+                mainHandler.post {
+                    uiState = uiState.copy(
+                        connectedSources = uiState.connectedSources - source,
+                        toastMessage = "Địa chỉ hoặc cổng ${source.label} không hợp lệ."
+                    )
+                }
+                return@Thread
+            }
+            if (rawUserInput.isNotBlank() && password.isBlank()) {
+                mainHandler.post {
+                    uiState = uiState.copy(
+                        connectedSources = uiState.connectedSources - source,
+                        toastMessage = "Vui lòng nhập mật khẩu cho tài khoản \"$rawUserInput\"."
+                    )
+                }
+                return@Thread
+            }
+
+            val (session, status) = buildRemoteSession(
                 source = source,
                 host = finalHost,
-                portStr = finalPort,
+                path = finalPath,
+                port = portInt,
+                mode = mode,
                 user = rawUserInput,
+                encoding = encoding,
                 password = password
             )
+
+            if (session == null) {
+                mainHandler.post {
+                    uiState = uiState.copy(
+                        connectedSources = uiState.connectedSources - source,
+                        toastMessage = status.second
+                    )
+                }
+                return@Thread
+            }
+
+            val remoteNodes = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    session.listDirectory(finalPath, showHidden)
+                }
+            }.getOrElse { err ->
+                session.close()
+                mainHandler.post {
+                    uiState = uiState.copy(
+                        connectedSources = uiState.connectedSources - source,
+                        toastMessage = "Kết nối được nhưng không liệt kê được thư mục: ${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+                return@Thread
+            }
+
             mainHandler.post {
+                activeRemoteSession = session
+                activeRemoteSource = source
                 uiState = uiState.copy(
-                    connectedSources = if (verified) {
-                        uiState.connectedSources + source
-                    } else {
-                        uiState.connectedSources - source
-                    },
-                    toastMessage = if (verified) "$statusMsg (đã lưu cấu hình)." else statusMsg
+                    connectedSources = uiState.connectedSources + source,
+                    trees = uiState.trees + (source to remoteNodes),
+                    toastMessage = "${status.second} (${remoteNodes.size} mục)"
                 )
             }
         }.start()
@@ -2021,6 +2134,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun restoreDemoData() {
+        closeActiveRemoteSession()
         audioPlayer.setOnVideoSizeChangedListener(null)
         audioPlayer.attachSurfaceHolder(null)
         audioPlayer.stopAndRelease()
