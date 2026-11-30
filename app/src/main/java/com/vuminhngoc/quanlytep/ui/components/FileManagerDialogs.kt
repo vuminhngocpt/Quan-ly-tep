@@ -49,8 +49,13 @@ import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 
 @Composable
 fun FileManagerDialogsHost(
@@ -327,6 +332,53 @@ private fun loadImageBitmap(context: Context, item: FileNode): ImageBitmap? {
         openStream = { file.inputStream() },
         openExifStream = { file.inputStream() }
     )
+}
+
+private fun probeTcpPort(host: String, port: Int, timeoutMs: Int = 2500): Boolean {
+    return runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
+            true
+        }
+    }.getOrDefault(false)
+}
+
+private fun checkNetworkEndpoint(
+    source: StorageSource,
+    rawHost: String,
+    rawPort: String,
+    rawUser: String,
+    password: String
+): Pair<Boolean, String> {
+    val host = rawHost.trim()
+        .removePrefix("ftp://")
+        .removePrefix("ftps://")
+        .removePrefix("smb://")
+        .removePrefix("//")
+        .substringBefore("/")
+        .substringBefore(":")
+        .trim()
+
+    if (host.isEmpty()) {
+        return false to "Vui lòng nhập địa chỉ IP hoặc Hostname hợp lệ."
+    }
+    val port = rawPort.trim().toIntOrNull()
+    if (port == null || port !in 1..65535) {
+        return false to "Cổng kết nối không hợp lệ (${rawPort.trim().ifBlank { "trống" }})."
+    }
+    val user = rawUser.trim()
+    if (user.isNotEmpty() && password.isEmpty()) {
+        return false to "Vui lòng nhập mật khẩu cho tài khoản \"$user\"."
+    }
+
+    val reachable = probeTcpPort(host, port)
+    if (!reachable) {
+        return false to "Không thể kết nối tới $host:$port (máy chủ không phản hồi hoặc sai IP/cổng)."
+    }
+    if (password.isNotEmpty()) {
+        return false to "Đã mở cổng tới $host:$port nhưng chưa xác thực mật khẩu ${source.label} (chưa tích hợp xác thực giao thức)."
+    }
+    return true to "Đã kết nối TCP tới $host:$port (${source.label})."
 }
 
 @Composable
@@ -645,10 +697,17 @@ private fun MediaViewerDialog(
     val colors = LocalExtendedColors.current
     val kind = item.detectKind()
     val resolvedPath = item.realFilePath?.takeIf { it.isNotBlank() } ?: item.name
-    val imageBitmap by remember(item.id, item.realFilePath, kind) {
-        mutableStateOf(
-            if (kind == ItemKind.IMAGE) loadImageBitmap(context, item) else null
-        )
+    val imageBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = item.id,
+        key2 = item.realFilePath,
+        key3 = kind
+    ) {
+        value = if (kind == ItemKind.IMAGE) {
+            withContext(Dispatchers.IO) { loadImageBitmap(context, item) }
+        } else {
+            null
+        }
     }
     var videoRatio by remember(item.id) { mutableFloatStateOf(16f / 9f) }
 
@@ -1201,6 +1260,9 @@ private fun NetworkConfigDialog(
     onSave: (String, String, String, String, String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalExtendedColors.current
+    val scope = rememberCoroutineScope()
+
     var host by remember(source) { mutableStateOf(meta.host) }
     var path by remember(source) { mutableStateOf(meta.path) }
     var port by remember(source) { mutableStateOf(meta.port) }
@@ -1209,6 +1271,8 @@ private fun NetworkConfigDialog(
     var encoding by remember(source) { mutableStateOf(meta.encoding) }
     var password by remember(source, initialPassword) { mutableStateOf(initialPassword) }
     var showPassword by remember(source) { mutableStateOf(false) }
+    var isTesting by remember(source) { mutableStateOf(false) }
+    var testSuccess by remember(source) { mutableStateOf<Boolean?>(null) }
     var testResult by remember(source) { mutableStateOf("") }
 
     BaseModalCard(
@@ -1216,26 +1280,92 @@ private fun NetworkConfigDialog(
         subtitle = profiles.firstOrNull()?.let { "Hồ sơ: ${it.name}" },
         onDismiss = onDismiss,
         footer = {
-            OutlinedButton(onClick = {
-                testResult = "Kết nối thành công tới $host:$port ($mode)."
-            }) { Text("Kiểm tra") }
+            OutlinedButton(
+                enabled = !isTesting,
+                onClick = {
+                    val snapHost = host
+                    val snapPort = port
+                    val snapUser = user
+                    val snapPwd = password
+                    isTesting = true
+                    testSuccess = null
+                    testResult = "Đang kiểm tra kết nối tới ${snapHost.trim()}:${snapPort.trim()}..."
+                    scope.launch {
+                        val (ok, msg) = withContext(Dispatchers.IO) {
+                            checkNetworkEndpoint(source, snapHost, snapPort, snapUser, snapPwd)
+                        }
+                        testSuccess = ok
+                        testResult = msg
+                        isTesting = false
+                    }
+                }
+            ) { Text(if (isTesting) "Đang kiểm tra..." else "Kiểm tra") }
             Spacer(Modifier.width(6.dp))
-            Button(onClick = { onSave(host, path, port, mode, user, encoding, password) }) { Text("Lưu & Kết nối") }
+            Button(
+                enabled = !isTesting,
+                onClick = {
+                    val cleanHost = host.trim()
+                    val cleanPath = path.trim().let { p ->
+                        if (source == StorageSource.FTP && p.startsWith("ftp://", ignoreCase = true) && cleanHost.isNotEmpty()) {
+                            "/"
+                        } else {
+                            p
+                        }
+                    }
+                    onSave(cleanHost, cleanPath, port.trim(), mode.trim(), user.trim(), encoding.trim(), password)
+                }
+            ) { Text("Lưu & Kết nối") }
         }
     ) {
-        OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Địa chỉ IP / Hostname") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("Thư mục chia sẻ / Đường dẫn gốc") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = host,
+            onValueChange = { host = it; testSuccess = null; testResult = "" },
+            label = { Text("Địa chỉ IP / Hostname") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = path,
+            onValueChange = { path = it },
+            label = { Text("Thư mục chia sẻ / Đường dẫn gốc") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Cổng") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = mode, onValueChange = { mode = it }, label = { Text("Chế độ") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(
+                value = port,
+                onValueChange = { port = it; testSuccess = null; testResult = "" },
+                label = { Text("Cổng") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = mode,
+                onValueChange = { mode = it },
+                label = { Text("Chế độ") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Tên đăng nhập") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = encoding, onValueChange = { encoding = it }, label = { Text("Bảng mã") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(
+                value = user,
+                onValueChange = { user = it; testSuccess = null; testResult = "" },
+                label = { Text("Tên đăng nhập") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = encoding,
+                onValueChange = { encoding = it },
+                label = { Text("Bảng mã") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
         }
         OutlinedTextField(
             value = password,
-            onValueChange = { password = it },
+            onValueChange = { password = it; testSuccess = null; testResult = "" },
             label = { Text("Mật khẩu") },
             placeholder = { Text("Nhập mật khẩu đăng nhập") },
             singleLine = true,
@@ -1255,7 +1385,15 @@ private fun NetworkConfigDialog(
             modifier = Modifier.fillMaxWidth()
         )
         if (testResult.isNotEmpty()) {
-            Text(testResult, fontSize = 12.sp, color = LocalExtendedColors.current.success)
+            Text(
+                text = testResult,
+                fontSize = 12.sp,
+                color = when (testSuccess) {
+                    true -> colors.success
+                    false -> colors.danger
+                    null -> colors.textSecondary
+                }
+            )
         }
     }
 }
