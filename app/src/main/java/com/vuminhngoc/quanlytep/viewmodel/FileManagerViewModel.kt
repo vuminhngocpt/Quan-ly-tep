@@ -1306,26 +1306,157 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(createModalKind = null)
     }
 
+    private fun uniqueNameAgainstSet(desired: String, isFolder: Boolean, usedLower: Set<String>): String {
+        if (desired.lowercase(Locale.ROOT) !in usedLower) return desired
+        if (isFolder) {
+            var idx = 1
+            while ("$desired ($idx)".lowercase(Locale.ROOT) in usedLower) idx++
+            return "$desired ($idx)"
+        }
+        val match = Regex("""(\.tar\.gz|\.[^.]+)$""", RegexOption.IGNORE_CASE).find(desired)
+        if (match != null) {
+            val ext = match.value
+            val stem = desired.removeSuffix(ext)
+            var idx = 1
+            while ("$stem ($idx)$ext".lowercase(Locale.ROOT) in usedLower) idx++
+            return "$stem ($idx)$ext"
+        }
+        var idx = 1
+        while ("$desired ($idx)".lowercase(Locale.ROOT) in usedLower) idx++
+        return "$desired ($idx)"
+    }
+
     fun confirmCreate(rawName: String, textBody: String) {
         val trimmed = rawName.trim()
         if (trimmed.isEmpty()) {
             showToast("Vui lòng nhập tên hợp lệ.")
             return
         }
-        val currentList = uiState.currentRawItems().toMutableList()
         val isTxt = uiState.createModalKind == "txt"
-        val finalName = if (isTxt) {
-            val withExt = if (trimmed.contains('.')) trimmed else "$trimmed.txt"
-            deduplicateName(withExt, false, currentList)
+        val baseDesired = if (isTxt) {
+            if (trimmed.contains('.')) trimmed else "$trimmed.txt"
         } else {
-            deduplicateName(trimmed, true, currentList)
+            trimmed
         }
+
+        if (isRealLocalSource()) {
+            val targetDir = File(uiState.currentPath())
+            if (!targetDir.exists()) {
+                runCatching { targetDir.mkdirs() }
+            }
+            if (!targetDir.exists() || !targetDir.isDirectory || !targetDir.canWrite()) {
+                showToast("Không có quyền ghi vào thư mục hiện tại (${targetDir.absolutePath}). Hãy kiểm tra quyền truy cập tệp.")
+                return
+            }
+
+            val existingNames = targetDir.list()?.map { it.lowercase(Locale.ROOT) }?.toSet() ?: emptySet()
+            val finalName = uniqueNameAgainstSet(baseDesired, !isTxt, existingNames)
+            val outFile = File(targetDir, finalName)
+            val targetSource = uiState.source
+
+            uiState = uiState.copy(createModalKind = null)
+
+            Thread {
+                val createResult: Pair<Boolean, String> = runCatching {
+                    if (isTxt) {
+                        val bytes = textBody.toByteArray(StandardCharsets.UTF_8)
+                        outFile.outputStream().use { fos ->
+                            fos.write(bytes)
+                            fos.flush()
+                        }
+                        if (outFile.exists() && outFile.isFile) {
+                            true to "Đã tạo tệp \"$finalName\"."
+                        } else {
+                            false to "Không thể tạo tệp \"$finalName\" trên bộ nhớ."
+                        }
+                    } else {
+                        val ok = outFile.mkdirs() || (outFile.exists() && outFile.isDirectory)
+                        if (ok) {
+                            true to "Đã tạo thư mục \"$finalName\"."
+                        } else {
+                            false to "Không thể tạo thư mục \"$finalName\" trên bộ nhớ."
+                        }
+                    }
+                }.getOrElse { e ->
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                    val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    false to "Lỗi tạo mục \"$finalName\": $reason"
+                }
+
+                mainHandler.post {
+                    showToast(createResult.second)
+                    if (createResult.first) {
+                        refreshRealStorageMetadata(targetSource)
+                    }
+                }
+            }.start()
+            return
+        }
+
+        val session = activeRemoteSession
+        if (uiState.source.isNetwork && uiState.source in uiState.connectedSources && session != null) {
+            val currentList = uiState.currentRawItems()
+            val usedLower = currentList.map { it.name.lowercase(Locale.ROOT) }.toSet()
+            val finalName = uniqueNameAgainstSet(baseDesired, !isTxt, usedLower)
+            val baseRemote = uiState.currentPath().trimEnd('/')
+            val remoteTarget = if (baseRemote.isBlank()) "/$finalName" else "$baseRemote/$finalName"
+            val src = uiState.source
+            val showHidden = uiState.settings.showHidden
+
+            uiState = uiState.copy(createModalKind = null)
+
+            Thread {
+                val result: Pair<Boolean, String> = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        if (isTxt) {
+                            val bytes = textBody.toByteArray(StandardCharsets.UTF_8)
+                            session.openOutputStream(remoteTarget).use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            }
+                            true to "Đã tạo tệp \"$finalName\" trên ${src.label}."
+                        } else {
+                            val ok = session.createDirectory(remoteTarget)
+                            if (ok) {
+                                true to "Đã tạo thư mục \"$finalName\" trên ${src.label}."
+                            } else {
+                                false to "Không thể tạo thư mục \"$finalName\" trên ${src.label}."
+                            }
+                        }
+                    }
+                }.getOrElse { e ->
+                    false to "Lỗi tạo mục trên ${src.label}: ${e.message ?: e.javaClass.simpleName}"
+                }
+
+                mainHandler.post {
+                    showToast(result.second)
+                    if (result.first && activeRemoteSession === session && uiState.source == src) {
+                        Thread {
+                            runCatching {
+                                val updated = kotlinx.coroutines.runBlocking {
+                                    session.listDirectory(baseRemote.ifBlank { "/" }, showHidden)
+                                }
+                                mainHandler.post {
+                                    if (uiState.source == src) {
+                                        uiState = uiState.copy(trees = uiState.trees + (src to updated))
+                                    }
+                                }
+                            }
+                        }.start()
+                    }
+                }
+            }.start()
+            return
+        }
+
+        val currentList = uiState.currentRawItems().toMutableList()
+        val finalName = deduplicateName(baseDesired, !isTxt, currentList)
 
         val newNode = if (isTxt) {
             FileNode(
                 name = finalName,
                 isFolder = false,
-                size = formatSize(textBody.toByteArray().size.toLong()),
+                size = formatSize(textBody.toByteArray(StandardCharsets.UTF_8).size.toLong()),
                 notes = "Tệp văn bản mới",
                 textContent = textBody
             )
@@ -1460,7 +1591,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             if (item.id == itemId) {
                 item.copy(
                     textContent = newContent,
-                    size = formatSize(newContent.toByteArray().size.toLong()),
+                    size = formatSize(newContent.toByteArray(StandardCharsets.UTF_8).size.toLong()),
                     modified = todayShort()
                 )
             } else item
