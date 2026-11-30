@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.components.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
@@ -43,8 +46,21 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
     val state = viewModel.uiState
     val colors = LocalExtendedColors.current
     val activity = LocalContext.current as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isMultiBarDismissed by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, state.source) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshRealStorageMetadata(state.source)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(state.selectMode, state.selectedIds.size, state.clipboard) {
         if (state.selectMode || state.selectedIds.isNotEmpty() || state.clipboard != null) {
@@ -61,9 +77,13 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
 
     val items = state.visibleSortedItems()
     val meta = state.currentMetadata()
-    val pct = ((meta.usedBytes.toDouble() / meta.totalBytes.coerceAtLeast(1L).toDouble()) * 100)
-        .toInt()
-        .coerceIn(1, 100)
+    val pct = if (meta.totalBytes > 0L) {
+        ((meta.usedBytes.coerceAtLeast(0L).toDouble() / meta.totalBytes.toDouble()) * 100)
+            .toInt()
+            .coerceIn(0, 100)
+    } else {
+        0
+    }
     val freeBytes = (meta.totalBytes - meta.usedBytes).coerceAtLeast(0L)
 
     Scaffold(
