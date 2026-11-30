@@ -52,7 +52,6 @@ class FtpRemoteSession(
         return runCatching {
             client.connectTimeout = 5000
             client.defaultTimeout = 8000
-            client.dataTimeout = 8000
             client.controlEncoding = encoding.ifBlank { "UTF-8" }
             client.connect(host, port)
 
