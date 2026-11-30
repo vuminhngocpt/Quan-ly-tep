@@ -23,6 +23,8 @@ import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
 import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
+import org.apache.commons.compress.PasswordRequiredException
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -707,6 +709,179 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
     }
 
+    private fun scanSevenZFile(sevenZFile: File, password: String = "", maxEntries: Int = 1500): ZipScanResult {
+        if (!sevenZFile.exists() || !sevenZFile.isFile) {
+            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp 7Z trên bộ nhớ.")
+        }
+        val key = archiveCacheKey(sevenZFile)
+        val cachedEntries = archiveEntriesCache[key]
+        val cachedEncrypted = archiveEncryptedCache[key]
+        if (cachedEntries != null && cachedEncrypted != null && (!cachedEncrypted || password.isEmpty())) {
+            return ZipScanResult(cachedEntries, cachedEncrypted)
+        }
+
+        return try {
+            val szf = if (password.isNotEmpty()) {
+                SevenZFile(sevenZFile, password.toCharArray())
+            } else {
+                SevenZFile(sevenZFile)
+            }
+            val result = mutableListOf<ArchiveEntryItem>()
+            var hasEncryptedEntry = false
+
+            szf.use { archiveReader ->
+                while (true) {
+                    val entry = archiveReader.nextEntry ?: break
+                    if (entry.hasAntiItem()) continue
+                    if (result.size >= maxEntries) continue
+                    val cleanName = entry.name.replace('\\', '/').trim('/')
+                    if (cleanName.isNotEmpty()) {
+                        val sizeText = if (entry.isDirectory) {
+                            ""
+                        } else if (entry.size >= 0L) {
+                            formatSize(entry.size)
+                        } else {
+                            "Tệp 7Z"
+                        }
+                        result.add(
+                            ArchiveEntryItem(
+                                name = cleanName,
+                                size = sizeText,
+                                isFolder = entry.isDirectory
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (result.isNotEmpty()) {
+                archiveEntriesCache[key] = result
+                archiveEncryptedCache[key] = hasEncryptedEntry
+            }
+            ZipScanResult(
+                entries = result,
+                isEncrypted = hasEncryptedEntry,
+                errorMessage = if (result.isEmpty()) "Tệp 7Z trống hoặc không có mục nào." else null
+            )
+        } catch (_: PasswordRequiredException) {
+            hasEncryptedCacheAndFlag(key, true)
+            ZipScanResult(
+                entries = emptyList(),
+                isEncrypted = true,
+                errorMessage = "Tệp 7Z được bảo vệ bằng mật khẩu. Vui lòng nhập mật khẩu để giải nén."
+            )
+        } catch (e: Exception) {
+            val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
+            val looksEncrypted = "password" in msgLower || "encrypted" in msgLower || "aes" in msgLower
+            if (looksEncrypted) {
+                hasEncryptedCacheAndFlag(key, true)
+                ZipScanResult(
+                    entries = emptyList(),
+                    isEncrypted = true,
+                    errorMessage = "Tệp 7Z được bảo vệ bằng mật khẩu hoặc mật khẩu chưa đúng."
+                )
+            } else {
+                ZipScanResult(
+                    entries = emptyList(),
+                    isEncrypted = false,
+                    errorMessage = "Không thể đọc tệp 7Z (${e.message ?: e.javaClass.simpleName})."
+                )
+            }
+        }
+    }
+
+    private fun hasEncryptedCacheAndFlag(key: String, encrypted: Boolean) {
+        archiveEncryptedCache[key] = encrypted
+    }
+
+    private fun extractSevenZFileWithProgress(
+        sevenZFile: File,
+        baseDir: File,
+        selectedNames: Set<String>,
+        extractAll: Boolean,
+        passwordInput: String,
+        onProgress: (Float) -> Unit
+    ): Int {
+        var extractedCount = 0
+        val canonicalBase = baseDir.canonicalPath
+        val buf = ByteArray(65536)
+        var lastReportedPct = -1
+
+        val szf = if (passwordInput.isNotEmpty()) {
+            SevenZFile(sevenZFile, passwordInput.toCharArray())
+        } else {
+            SevenZFile(sevenZFile)
+        }
+
+        szf.use { archiveReader ->
+            val allEntries = archiveReader.entries.orEmpty().filter { !it.hasAntiItem() }
+            val matchingEntries = allEntries.filter { entry ->
+                val cleanEntryName = entry.name.replace('\\', '/').trim('/')
+                cleanEntryName.isNotEmpty() && (
+                    extractAll ||
+                        cleanEntryName in selectedNames ||
+                        selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
+                    )
+            }
+            val totalEntries = matchingEntries.size.coerceAtLeast(1)
+            val totalBytes = matchingEntries.sumOf {
+                if (it.isDirectory) 0L else it.size.coerceAtLeast(0L)
+            }
+            var doneBytes = 0L
+
+            while (true) {
+                val entry = archiveReader.nextEntry ?: break
+                if (entry.hasAntiItem()) continue
+                val cleanEntryName = entry.name.replace('\\', '/').trim('/')
+                if (cleanEntryName.isEmpty()) continue
+
+                val matchesSelection = extractAll ||
+                    cleanEntryName in selectedNames ||
+                    selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
+                if (!matchesSelection) continue
+
+                val outFile = File(baseDir, cleanEntryName)
+                val canonicalOut = outFile.canonicalPath
+                if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                        extractedCount++
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                            while (true) {
+                                val n = archiveReader.read(buf)
+                                if (n <= 0) break
+                                bos.write(buf, 0, n)
+                                doneBytes += n
+                                if (totalBytes > 0L) {
+                                    val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
+                                        .toInt()
+                                        .coerceIn(0, 99)
+                                    if (pct != lastReportedPct) {
+                                        lastReportedPct = pct
+                                        onProgress(pct / 100f)
+                                    }
+                                }
+                            }
+                        }
+                        extractedCount++
+                    }
+                    if (totalBytes <= 0L) {
+                        val pct = ((extractedCount.toFloat() / totalEntries.toFloat()) * 100f)
+                            .toInt()
+                            .coerceIn(0, 99)
+                        if (pct != lastReportedPct) {
+                            lastReportedPct = pct
+                            onProgress(pct / 100f)
+                        }
+                    }
+                }
+            }
+        }
+        return extractedCount
+    }
+
     private fun parseTarOctal(buf: ByteArray, offset: Int, length: Int): Long {
         var value = 0L
         var foundDigit = false
@@ -916,10 +1091,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
             ItemKind.ARCHIVE -> {
                 val isZip = item.name.endsWith(".zip", ignoreCase = true)
+                val isSevenZ = item.name.endsWith(".7z", ignoreCase = true)
                 val isGzipTar = isTarGzipName(item.name)
                 val isTar = isGzipTar || item.name.endsWith(".tar", ignoreCase = true)
 
-                if (isRealLocalSource() && (isZip || isTar)) {
+                if (isRealLocalSource() && (isZip || isSevenZ || isTar)) {
                     val archiveFile = resolveArchiveFile(item)
                     if (archiveFile != null && archiveFile.exists()) {
                         val syncedItem = item.copy(realFilePath = archiveFile.absolutePath)
@@ -939,44 +1115,69 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                         uiState = uiState.copy(
                             archiveModalTarget = syncedItem.copy(archiveEntries = emptyList()),
-                            archiveRequiresPassword = false,
+                            archiveRequiresPassword = cachedEncrypted,
                             archivePassword = "",
                             archiveErrorMessage = null,
                             toastMessage = "Đang đọc danh sách mục..."
                         )
                         Thread {
-                            if (isZip) {
-                                val scan = scanZipFile(archiveFile)
-                                val updatedItem = syncedItem.copy(archiveEntries = scan.entries)
-                                mainHandler.post {
-                                    if (uiState.archiveModalTarget?.id == item.id) {
-                                        uiState = uiState.copy(
-                                            archiveModalTarget = updatedItem,
-                                            archiveRequiresPassword = scan.isEncrypted,
-                                            archiveErrorMessage = when {
-                                                scan.isEncrypted -> "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu để giải nén."
-                                                scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
-                                                else -> null
-                                            },
-                                            toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
-                                                scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
-                                            } else {
-                                                null
-                                            }
-                                        )
+                            when {
+                                isZip -> {
+                                    val scan = scanZipFile(archiveFile)
+                                    val updatedItem = syncedItem.copy(archiveEntries = scan.entries)
+                                    mainHandler.post {
+                                        if (uiState.archiveModalTarget?.id == item.id) {
+                                            uiState = uiState.copy(
+                                                archiveModalTarget = updatedItem,
+                                                archiveRequiresPassword = scan.isEncrypted,
+                                                archiveErrorMessage = when {
+                                                    scan.isEncrypted -> "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu để giải nén."
+                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
+                                                    else -> null
+                                                },
+                                                toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
+                                                    scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
+                                                } else {
+                                                    null
+                                                }
+                                            )
+                                        }
                                     }
                                 }
-                            } else {
-                                val realEntries = readTarEntries(archiveFile, isGzip = isGzipTar)
-                                val updatedItem = syncedItem.copy(archiveEntries = realEntries)
-                                mainHandler.post {
-                                    if (uiState.archiveModalTarget?.id == item.id) {
-                                        uiState = uiState.copy(
-                                            archiveModalTarget = updatedItem,
-                                            archiveRequiresPassword = false,
-                                            archiveErrorMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null,
-                                            toastMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null
-                                        )
+                                isSevenZ -> {
+                                    val scan = scanSevenZFile(archiveFile)
+                                    val updatedItem = syncedItem.copy(archiveEntries = scan.entries)
+                                    mainHandler.post {
+                                        if (uiState.archiveModalTarget?.id == item.id) {
+                                            uiState = uiState.copy(
+                                                archiveModalTarget = updatedItem,
+                                                archiveRequiresPassword = scan.isEncrypted,
+                                                archiveErrorMessage = when {
+                                                    scan.isEncrypted -> "Tệp 7Z có mật khẩu. Vui lòng nhập mật khẩu để giải nén."
+                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục trong tệp 7Z."
+                                                    else -> null
+                                                },
+                                                toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
+                                                    scan.errorMessage ?: "Không đọc được danh sách mục trong tệp 7Z."
+                                                } else {
+                                                    null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val realEntries = readTarEntries(archiveFile, isGzip = isGzipTar)
+                                    val updatedItem = syncedItem.copy(archiveEntries = realEntries)
+                                    mainHandler.post {
+                                        if (uiState.archiveModalTarget?.id == item.id) {
+                                            uiState = uiState.copy(
+                                                archiveModalTarget = updatedItem,
+                                                archiveRequiresPassword = false,
+                                                archiveErrorMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null,
+                                                toastMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1640,10 +1841,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 return
             }
             val isZip = archive.name.endsWith(".zip", ignoreCase = true)
+            val isSevenZ = archive.name.endsWith(".7z", ignoreCase = true)
             val isGzipTar = isTarGzipName(archive.name)
             val isTar = isGzipTar || archive.name.endsWith(".tar", ignoreCase = true)
-            if (!isZip && !isTar) {
-                showToast("Hiện hỗ trợ giải nén thật cho .zip, .tar, .tar.gz và .tgz trên bộ nhớ thiết bị.")
+            if (!isZip && !isSevenZ && !isTar) {
+                showToast("Hiện hỗ trợ giải nén thật cho .zip, .7z, .tar, .tar.gz và .tgz trên bộ nhớ thiết bị.")
                 return
             }
 
@@ -1659,6 +1861,21 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         archiveRequiresPassword = true,
                         archiveErrorMessage = "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu trước khi giải nén.",
                         toastMessage = "Vui lòng nhập mật khẩu tệp nén."
+                    )
+                    return
+                }
+            } else if (isSevenZ) {
+                val key = archiveCacheKey(archiveFile)
+                val needsPassword = (archiveEncryptedCache[key] == true || uiState.archiveRequiresPassword) && archiveList.isEmpty()
+                if (needsPassword && passwordInput.isEmpty()) {
+                    val currentEntries = archive.archiveEntries.orEmpty().ifEmpty {
+                        uiState.archiveModalTarget?.archiveEntries.orEmpty()
+                    }
+                    uiState = uiState.copy(
+                        archiveModalTarget = archive.copy(archiveEntries = currentEntries),
+                        archiveRequiresPassword = true,
+                        archiveErrorMessage = "Tệp 7Z có mật khẩu. Vui lòng nhập mật khẩu trước khi giải nén.",
+                        toastMessage = "Vui lòng nhập mật khẩu tệp 7Z."
                     )
                     return
                 }
@@ -1710,83 +1927,96 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 var wrongPassword = false
 
                 val ok = try {
-                    if (isZip) {
-                        val zf = if (passwordInput.isNotEmpty()) {
-                            Zip4jFile(archiveFile, passwordInput.toCharArray())
-                        } else {
-                            Zip4jFile(archiveFile)
-                        }
+                    when {
+                        isZip -> {
+                            val zf = if (passwordInput.isNotEmpty()) {
+                                Zip4jFile(archiveFile, passwordInput.toCharArray())
+                            } else {
+                                Zip4jFile(archiveFile)
+                            }
 
-                        val allHeaders = zf.fileHeaders.orEmpty()
-                        val matchingHeaders = allHeaders.filter { header ->
-                            val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
-                            cleanEntryName.isNotEmpty() && (
-                                extractAll ||
-                                    cleanEntryName in selectedNames ||
-                                    selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
-                                )
-                        }
+                            val allHeaders = zf.fileHeaders.orEmpty()
+                            val matchingHeaders = allHeaders.filter { header ->
+                                val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
+                                cleanEntryName.isNotEmpty() && (
+                                    extractAll ||
+                                        cleanEntryName in selectedNames ||
+                                        selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
+                                    )
+                            }
 
-                        val totalToExtract = matchingHeaders.size.coerceAtLeast(1)
-                        val totalBytes = matchingHeaders.sumOf {
-                            if (it.isDirectory) 0L else it.uncompressedSize.coerceAtLeast(0L)
-                        }
-                        var doneBytes = 0L
-                        var lastPct = -1
-                        val canonicalBase = baseDir.canonicalPath
-                        val buf = ByteArray(65536)
+                            val totalToExtract = matchingHeaders.size.coerceAtLeast(1)
+                            val totalBytes = matchingHeaders.sumOf {
+                                if (it.isDirectory) 0L else it.uncompressedSize.coerceAtLeast(0L)
+                            }
+                            var doneBytes = 0L
+                            var lastPct = -1
+                            val canonicalBase = baseDir.canonicalPath
+                            val buf = ByteArray(65536)
 
-                        matchingHeaders.forEachIndexed { idx, header ->
-                            val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
-                            val outFile = File(baseDir, cleanEntryName)
-                            val canonicalOut = outFile.canonicalPath
-                            if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
-                                if (header.isDirectory) {
-                                    outFile.mkdirs()
-                                    extractedCount++
-                                } else {
-                                    outFile.parentFile?.mkdirs()
-                                    zf.getInputStream(header).use { input ->
-                                        BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
-                                            while (true) {
-                                                val n = input.read(buf)
-                                                if (n <= 0) break
-                                                bos.write(buf, 0, n)
-                                                doneBytes += n
-                                                if (totalBytes > 0L) {
-                                                    val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
-                                                        .toInt()
-                                                        .coerceIn(0, 99)
-                                                    if (pct != lastPct) {
-                                                        lastPct = pct
-                                                        postProgress(pct / 100f, statusPrefix)
+                            matchingHeaders.forEachIndexed { idx, header ->
+                                val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
+                                val outFile = File(baseDir, cleanEntryName)
+                                val canonicalOut = outFile.canonicalPath
+                                if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                                    if (header.isDirectory) {
+                                        outFile.mkdirs()
+                                        extractedCount++
+                                    } else {
+                                        outFile.parentFile?.mkdirs()
+                                        zf.getInputStream(header).use { input ->
+                                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                                while (true) {
+                                                    val n = input.read(buf)
+                                                    if (n <= 0) break
+                                                    bos.write(buf, 0, n)
+                                                    doneBytes += n
+                                                    if (totalBytes > 0L) {
+                                                        val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
+                                                            .toInt()
+                                                            .coerceIn(0, 99)
+                                                        if (pct != lastPct) {
+                                                            lastPct = pct
+                                                            postProgress(pct / 100f, statusPrefix)
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                        extractedCount++
                                     }
-                                    extractedCount++
                                 }
-                            }
-                            if (totalBytes <= 0L) {
-                                val pct = (((idx + 1).toFloat() / totalToExtract.toFloat()) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 99)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    postProgress(pct / 100f, statusPrefix)
+                                if (totalBytes <= 0L) {
+                                    val pct = (((idx + 1).toFloat() / totalToExtract.toFloat()) * 100f)
+                                        .toInt()
+                                        .coerceIn(0, 99)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        postProgress(pct / 100f, statusPrefix)
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        extractedCount = extractTarFileWithProgress(
-                            tarFile = archiveFile,
-                            baseDir = baseDir,
-                            selectedNames = selectedNames,
-                            extractAll = extractAll,
-                            isGzip = isGzipTar,
-                            onProgress = { ratio -> postProgress(ratio, statusPrefix) }
-                        )
+                        isSevenZ -> {
+                            extractedCount = extractSevenZFileWithProgress(
+                                sevenZFile = archiveFile,
+                                baseDir = baseDir,
+                                selectedNames = selectedNames,
+                                extractAll = extractAll,
+                                passwordInput = passwordInput,
+                                onProgress = { ratio -> postProgress(ratio, statusPrefix) }
+                            )
+                        }
+                        else -> {
+                            extractedCount = extractTarFileWithProgress(
+                                tarFile = archiveFile,
+                                baseDir = baseDir,
+                                selectedNames = selectedNames,
+                                extractAll = extractAll,
+                                isGzip = isGzipTar,
+                                onProgress = { ratio -> postProgress(ratio, statusPrefix) }
+                            )
+                        }
                     }
                     extractedCount > 0
                 } catch (ze: ZipException) {
@@ -1803,11 +2033,21 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         errorReason = "Lỗi giải nén ZIP: ${ze.message ?: "Tệp bị hỏng hoặc không hỗ trợ"}"
                     }
                     false
+                } catch (_: PasswordRequiredException) {
+                    wrongPassword = true
+                    errorReason = "Mật khẩu giải nén 7Z không chính xác hoặc còn thiếu. Vui lòng thử lại."
+                    false
                 } catch (se: SecurityException) {
                     errorReason = "Bị từ chối quyền ghi bộ nhớ (${se.message ?: "SecurityException"})."
                     false
                 } catch (e: Exception) {
-                    errorReason = "Lỗi giải nén: ${e.message ?: e.javaClass.simpleName}"
+                    val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
+                    if (isSevenZ && ("password" in msgLower || "encrypted" in msgLower || "aes" in msgLower)) {
+                        wrongPassword = true
+                        errorReason = "Mật khẩu giải nén 7Z không chính xác. Vui lòng thử lại."
+                    } else {
+                        errorReason = "Lỗi giải nén: ${e.message ?: e.javaClass.simpleName}"
+                    }
                     false
                 }
 
@@ -1825,8 +2065,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     clearProgress()
                     if (wrongPassword) {
+                        val currentEntries = archive.archiveEntries.orEmpty().ifEmpty {
+                            uiState.archiveModalTarget?.archiveEntries.orEmpty()
+                        }
                         uiState = uiState.copy(
-                            archiveModalTarget = archive,
+                            archiveModalTarget = archive.copy(archiveEntries = currentEntries),
                             archiveRequiresPassword = true,
                             archiveErrorMessage = resultMsg,
                             operationProgress = null,
