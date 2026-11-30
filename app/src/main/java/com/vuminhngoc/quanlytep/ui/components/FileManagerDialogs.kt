@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.vuminhngoc.quanlytep.data.FtpRemoteSession
 import com.vuminhngoc.quanlytep.data.SeedDataRepository
+import com.vuminhngoc.quanlytep.data.SmbRemoteSession
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
@@ -54,8 +56,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
-import java.net.InetSocketAddress
-import java.net.Socket
 
 @Composable
 fun FileManagerDialogsHost(
@@ -334,20 +334,14 @@ private fun loadImageBitmap(context: Context, item: FileNode): ImageBitmap? {
     )
 }
 
-private fun probeTcpPort(host: String, port: Int, timeoutMs: Int = 2500): Boolean {
-    return runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-            true
-        }
-    }.getOrDefault(false)
-}
-
-private fun checkNetworkEndpoint(
+private suspend fun checkNetworkEndpoint(
     source: StorageSource,
     rawHost: String,
+    rawPath: String,
     rawPort: String,
+    rawMode: String,
     rawUser: String,
+    rawEncoding: String,
     password: String
 ): Pair<Boolean, String> {
     val host = rawHost.trim()
@@ -371,14 +365,53 @@ private fun checkNetworkEndpoint(
         return false to "Vui lòng nhập mật khẩu cho tài khoản \"$user\"."
     }
 
-    val reachable = probeTcpPort(host, port)
-    if (!reachable) {
-        return false to "Không thể kết nối tới $host:$port (máy chủ không phản hồi hoặc sai IP/cổng)."
+    return when (source) {
+        StorageSource.FTP -> {
+            val passive = !rawMode.contains("active", ignoreCase = true)
+            val ftp = FtpRemoteSession(
+                host = host,
+                port = port,
+                user = user,
+                password = password,
+                passiveMode = passive,
+                encoding = rawEncoding.trim().ifBlank { "UTF-8" }
+            )
+            try {
+                val (ok, msg) = ftp.connectAndLogin()
+                if (!ok) return false to msg
+                val targetPath = rawPath.trim().let { p ->
+                    if (p.startsWith("ftp://", ignoreCase = true)) "/" else p.ifBlank { "/" }
+                }
+                val entries = ftp.listDirectory(targetPath, showHidden = false)
+                true to "$msg (${entries.size} mục tại $targetPath)"
+            } catch (e: Exception) {
+                false to "Lỗi kiểm tra FTP: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                runCatching { ftp.close() }
+            }
+        }
+        StorageSource.SMB, StorageSource.NAS -> {
+            val sharePath = rawPath.trim().ifBlank { source.defaultPath }
+            val smb = SmbRemoteSession(
+                host = host,
+                port = port,
+                rawShareOrPath = sharePath,
+                user = user,
+                password = password
+            )
+            try {
+                val (ok, msg) = smb.connectAndAuthenticate()
+                if (!ok) return false to msg
+                val entries = smb.listDirectory(sharePath, showHidden = false)
+                true to "$msg (${entries.size} mục)"
+            } catch (e: Exception) {
+                false to "Lỗi kiểm tra SMB: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                runCatching { smb.close() }
+            }
+        }
+        else -> false to "Nguồn ${source.label} không hỗ trợ kiểm tra kết nối mạng từ xa."
     }
-    if (password.isNotEmpty()) {
-        return false to "Đã mở cổng tới $host:$port nhưng chưa xác thực mật khẩu ${source.label} (chưa tích hợp xác thực giao thức)."
-    }
-    return true to "Đã kết nối TCP tới $host:$port (${source.label})."
 }
 
 @Composable
@@ -1284,15 +1317,27 @@ private fun NetworkConfigDialog(
                 enabled = !isTesting,
                 onClick = {
                     val snapHost = host
+                    val snapPath = path
                     val snapPort = port
+                    val snapMode = mode
                     val snapUser = user
+                    val snapEncoding = encoding
                     val snapPwd = password
                     isTesting = true
                     testSuccess = null
                     testResult = "Đang kiểm tra kết nối tới ${snapHost.trim()}:${snapPort.trim()}..."
                     scope.launch {
                         val (ok, msg) = withContext(Dispatchers.IO) {
-                            checkNetworkEndpoint(source, snapHost, snapPort, snapUser, snapPwd)
+                            checkNetworkEndpoint(
+                                source = source,
+                                rawHost = snapHost,
+                                rawPath = snapPath,
+                                rawPort = snapPort,
+                                rawMode = snapMode,
+                                rawUser = snapUser,
+                                rawEncoding = snapEncoding,
+                                password = snapPwd
+                            )
                         }
                         testSuccess = ok
                         testResult = msg
