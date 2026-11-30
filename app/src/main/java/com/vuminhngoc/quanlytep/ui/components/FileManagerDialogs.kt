@@ -6,8 +6,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.BorderStroke
@@ -306,6 +308,19 @@ private fun decodeBitmapFromStream(
     }.getOrNull()
 }
 
+private fun resolveLocalFileCandidates(rawPath: String?): List<File> {
+    val raw = rawPath?.trim().orEmpty()
+    if (raw.isEmpty() || raw.startsWith("content://")) return emptyList()
+    return buildList {
+        add(File(raw))
+        if (raw.startsWith("/sdcard/")) {
+            add(File(raw.replaceFirst("/sdcard/", "/storage/emulated/0/")))
+        } else if (raw.startsWith("/storage/emulated/0/")) {
+            add(File(raw.replaceFirst("/storage/emulated/0/", "/sdcard/")))
+        }
+    }
+}
+
 private fun loadImageBitmap(context: Context, item: FileNode): ImageBitmap? {
     val raw = item.realFilePath?.trim().orEmpty()
     if (raw.startsWith("content://")) {
@@ -316,22 +331,111 @@ private fun loadImageBitmap(context: Context, item: FileNode): ImageBitmap? {
         )
     }
 
-    val candidates = buildList {
-        if (raw.isNotEmpty()) {
-            add(File(raw))
-            if (raw.startsWith("/sdcard/")) {
-                add(File(raw.replaceFirst("/sdcard/", "/storage/emulated/0/")))
-            } else if (raw.startsWith("/storage/emulated/0/")) {
-                add(File(raw.replaceFirst("/storage/emulated/0/", "/sdcard/")))
-            }
-        }
-    }
-    val file = candidates.firstOrNull { it.exists() && it.isFile } ?: return null
+    val file = resolveLocalFileCandidates(raw).firstOrNull { it.exists() && it.isFile } ?: return null
 
     return decodeBitmapFromStream(
         openStream = { file.inputStream() },
         openExifStream = { file.inputStream() }
     )
+}
+
+private data class PdfRenderedPageResult(
+    val pageCount: Int,
+    val bitmap: ImageBitmap?,
+    val errorMessage: String? = null
+)
+
+private fun openPdfDescriptor(context: Context, rawPath: String?): Pair<ParcelFileDescriptor?, String?> {
+    val trimmed = rawPath?.trim().orEmpty()
+    if (trimmed.isEmpty()) {
+        return null to "Không có đường dẫn tệp PDF để mở."
+    }
+
+    if (trimmed.startsWith("content://")) {
+        val uri = Uri.parse(trimmed)
+        return try {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            if (pfd != null) pfd to null
+            else null to "Không thể mở luồng tệp PDF từ URI."
+        } catch (e: Exception) {
+            null to "Lỗi mở tệp PDF: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    val candidates = resolveLocalFileCandidates(trimmed)
+    val file = candidates.firstOrNull { it.exists() && it.isFile }
+        ?: return null to "Không tìm thấy tệp PDF tại: $trimmed"
+
+    if (!file.canRead()) {
+        return null to "Không có quyền đọc tệp PDF trên bộ nhớ (${file.absolutePath})."
+    }
+
+    return try {
+        val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        pfd to null
+    } catch (e: Exception) {
+        null to "Không thể mở tệp PDF: ${e.message ?: e.javaClass.simpleName}"
+    }
+}
+
+private fun renderPdfPageBitmap(
+    context: Context,
+    rawPath: String?,
+    pageIndex: Int,
+    maxWidthPx: Int = 1280,
+    maxHeightPx: Int = 1800
+): PdfRenderedPageResult {
+    val (pfd, openError) = openPdfDescriptor(context, rawPath)
+    if (pfd == null) {
+        return PdfRenderedPageResult(
+            pageCount = 0,
+            bitmap = null,
+            errorMessage = openError ?: "Không thể mở tệp PDF."
+        )
+    }
+
+    return try {
+        pfd.use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                val totalPages = renderer.pageCount
+                if (totalPages <= 0) {
+                    return PdfRenderedPageResult(
+                        pageCount = 0,
+                        bitmap = null,
+                        errorMessage = "Tệp PDF không có trang nào."
+                    )
+                }
+                val safeIndex = pageIndex.coerceIn(0, totalPages - 1)
+                renderer.openPage(safeIndex).use { page ->
+                    val pageW = page.width.coerceAtLeast(1)
+                    val pageH = page.height.coerceAtLeast(1)
+                    val scale = minOf(
+                        maxWidthPx.toFloat() / pageW.toFloat(),
+                        maxHeightPx.toFloat() / pageH.toFloat(),
+                        2.0f
+                    ).coerceAtLeast(0.25f)
+
+                    val outW = (pageW * scale).toInt().coerceAtLeast(1)
+                    val outH = (pageH * scale).toInt().coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                    PdfRenderedPageResult(
+                        pageCount = totalPages,
+                        bitmap = bitmap.asImageBitmap(),
+                        errorMessage = null
+                    )
+                }
+            }
+        }
+    } catch (e: Exception) {
+        PdfRenderedPageResult(
+            pageCount = 0,
+            bitmap = null,
+            errorMessage = "Lỗi kết xuất trang PDF: ${e.message ?: e.javaClass.simpleName}"
+        )
+    }
 }
 
 private suspend fun checkNetworkEndpoint(
@@ -918,12 +1022,6 @@ private fun DocumentViewerDialog(
     val initialText = remember(item.id, item.textContent) {
         item.textContent ?: item.notes.ifBlank { "Nội dung tài liệu ${item.name}." }
     }
-    val pdfPages = remember(item.id) {
-        item.pdfPages ?: listOf(
-            PdfPageData(1, "${item.name} — Trang 1", item.notes.ifBlank { "Nội dung tài liệu PDF hiển thị trực tiếp." }),
-            PdfPageData(2, "${item.name} — Trang 2", "Hỗ trợ chuyển trang, phóng to, tìm từ khóa và sao chép nội dung.")
-        )
-    }
 
     var tab by remember(item.id) { mutableStateOf("raw") }
     var fontSize by remember { mutableIntStateOf(13) }
@@ -932,26 +1030,68 @@ private fun DocumentViewerDialog(
     var draft by remember(item.id, initialText) { mutableStateOf(initialText) }
     var pdfPageIdx by remember(item.id) { mutableIntStateOf(0) }
 
+    val pdfResult by produceState<PdfRenderedPageResult?>(
+        initialValue = null,
+        key1 = item.id,
+        key2 = item.realFilePath,
+        key3 = pdfPageIdx,
+        key4 = isPdf
+    ) {
+        if (!isPdf) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.IO) {
+                renderPdfPageBitmap(
+                    context = context,
+                    rawPath = item.realFilePath,
+                    pageIndex = pdfPageIdx
+                )
+            }
+        }
+    }
+
+    val pdfPageCount = pdfResult?.pageCount?.takeIf { it > 0 } ?: 0
+    val safePdfPageIdx = if (pdfPageCount > 0) pdfPageIdx.coerceIn(0, pdfPageCount - 1) else 0
+
+    LaunchedEffect(pdfPageCount) {
+        if (pdfPageCount > 0 && pdfPageIdx >= pdfPageCount) {
+            pdfPageIdx = pdfPageCount - 1
+        }
+    }
+
     val activeContent = if (isPdf) {
-        pdfPages.joinToString("\n\n") { "${it.title}\n${it.body}" }
+        val pageLabel = if (pdfPageCount > 0) {
+            "Trang ${safePdfPageIdx + 1} / $pdfPageCount"
+        } else {
+            "Trang ${pdfPageIdx + 1}"
+        }
+        "${item.name} ($pageLabel)\n${item.realFilePath ?: item.name}"
     } else if (tab == "edit") draft else initialText
 
-    val hitCount = remember(activeContent, searchQuery) {
-        val term = searchQuery.trim()
-        if (term.isEmpty()) 0
-        else Regex(Regex.escape(term), RegexOption.IGNORE_CASE).findAll(activeContent).count()
+    val hitCount = remember(activeContent, searchQuery, isPdf) {
+        if (isPdf) 0
+        else {
+            val term = searchQuery.trim()
+            if (term.isEmpty()) 0
+            else Regex(Regex.escape(term), RegexOption.IGNORE_CASE).findAll(activeContent).count()
+        }
     }
 
     BaseModalCard(
         title = item.name,
-        subtitle = "${if (isPdf) "PDF" else ext.uppercase()} • ${item.size} • $hitCount khớp",
+        subtitle = if (isPdf) {
+            val pagesText = if (pdfPageCount > 0) "$pdfPageCount trang" else "PDF"
+            "PDF • $pagesText${if (item.size.isNotBlank()) " • ${item.size}" else ""}"
+        } else {
+            "${ext.uppercase()} • ${item.size} • $hitCount khớp"
+        },
         onDismiss = onDismiss,
         wide = true,
         footer = {
             OutlinedButton(onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText(item.name, activeContent))
-                onToast("Đã sao chép nội dung tài liệu.")
+                onToast(if (isPdf) "Đã sao chép thông tin trang PDF." else "Đã sao chép nội dung tài liệu.")
             }) { Text("Sao chép") }
             if (!isPdf && tab == "edit") {
                 Spacer(Modifier.width(6.dp))
@@ -975,27 +1115,36 @@ private fun DocumentViewerDialog(
                 FilterChip(selected = false, onClick = { fontSize = (fontSize + 1).coerceAtMost(20) }, label = { Text("A+") })
                 FilterChip(selected = lineNums, onClick = { lineNums = !lineNums }, label = { Text("Số dòng") })
             }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Tìm từ khóa trong tài liệu...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 OutlinedButton(
-                    onClick = { if (pdfPageIdx > 0) pdfPageIdx-- },
-                    enabled = pdfPageIdx > 0
+                    onClick = { if (safePdfPageIdx > 0) pdfPageIdx = safePdfPageIdx - 1 },
+                    enabled = pdfPageCount > 0 && safePdfPageIdx > 0
                 ) { Text("← Trước") }
-                Text("Trang ${pdfPageIdx + 1} / ${pdfPages.size}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Text(
+                    text = if (pdfPageCount > 0) "Trang ${safePdfPageIdx + 1} / $pdfPageCount" else "Đang tải PDF...",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = colors.text
+                )
                 OutlinedButton(
-                    onClick = { if (pdfPageIdx < pdfPages.lastIndex) pdfPageIdx++ },
-                    enabled = pdfPageIdx < pdfPages.lastIndex
+                    onClick = { if (safePdfPageIdx < pdfPageCount - 1) pdfPageIdx = safePdfPageIdx + 1 },
+                    enabled = pdfPageCount > 0 && safePdfPageIdx < pdfPageCount - 1
                 ) { Text("Sau →") }
             }
         }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Tìm từ khóa trong tài liệu...") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
 
         if (!isPdf && tab == "edit") {
             OutlinedTextField(
@@ -1006,17 +1155,57 @@ private fun DocumentViewerDialog(
                 modifier = Modifier.fillMaxWidth()
             )
         } else if (isPdf) {
-            val page = pdfPages[pdfPageIdx]
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Color.White,
+                color = Color(0xFFF3F4F6),
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, Color(0xFFD1D5DB))
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Trang ${page.pageNumber} / ${pdfPages.size}", fontSize = 11.sp, color = Color(0xFF6B7280))
-                    Text(page.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF111827))
-                    Text(page.body, fontSize = 13.sp, color = Color(0xFF1F2937), lineHeight = 20.sp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 420.dp)
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val currentResult = pdfResult
+                    when {
+                        currentResult == null -> {
+                            CircularProgressIndicator()
+                        }
+                        currentResult.bitmap != null -> {
+                            Image(
+                                bitmap = currentResult.bitmap,
+                                contentDescription = "${item.name} - Trang ${safePdfPageIdx + 1}",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 220.dp, max = 400.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.White)
+                            )
+                        }
+                        else -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    text = currentResult.errorMessage ?: "Không thể hiển thị tệp PDF.",
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFFB91C1C),
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = item.realFilePath ?: item.name,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF4B5563),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } else {
