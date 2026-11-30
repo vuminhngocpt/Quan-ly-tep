@@ -26,6 +26,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -91,6 +93,7 @@ data class FileManagerUiState(
     val storageMeta: Map<StorageSource, StorageMetadata> = SeedDataRepository.defaultMetadataMap(),
     val profiles: Map<StorageSource, List<NetworkProfile>> = SeedDataRepository.defaultProfilesMap(),
     val networkPasswords: Map<StorageSource, String> = emptyMap(),
+    val connectedSources: Set<StorageSource> = emptySet(),
     val trees: Map<StorageSource, List<FileNode>> = SeedDataRepository.buildAllSeedTrees(),
     val toastMessage: String? = null,
     val operationProgress: Float? = null,
@@ -1896,6 +1899,47 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(networkModalSource = null)
     }
 
+    private fun testTcpReachable(host: String, port: Int, timeoutMs: Int = 2500): Boolean {
+        return runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun verifyNetworkConnection(
+        source: StorageSource,
+        host: String,
+        portStr: String,
+        user: String,
+        password: String
+    ): Pair<Boolean, String> {
+        if (host.isBlank()) {
+            return false to "Vui lòng nhập địa chỉ IP hoặc Hostname cho ${source.label}."
+        }
+        val port = portStr.toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            return false to "Cổng kết nối không hợp lệ (${portStr.ifBlank { "trống" }})."
+        }
+        if (user.isNotBlank() && password.isBlank()) {
+            return false to "Vui lòng nhập mật khẩu cho tài khoản \"$user\"."
+        }
+
+        val reachable = testTcpReachable(host, port)
+        if (!reachable) {
+            return false to "Không thể kết nối tới ${source.label} ($host:$port). Kiểm tra địa chỉ IP, cổng hoặc mạng."
+        }
+
+        // Khi có mật khẩu nhưng chưa tích hợp client giao thức (FTP / SMB / WebDAV),
+        // không báo "Đã kết nối" giả vì chưa xác thực mật khẩu với máy chủ.
+        if (password.isNotEmpty()) {
+            return false to "Đã tới được $host:$port nhưng chưa xác thực được mật khẩu ${source.label} (chưa tích hợp xác thực giao thức ${source.label})."
+        }
+
+        return true to "Đã kết nối tới ${source.label} ($host:$port)."
+    }
+
     fun saveNetworkConfig(
         source: StorageSource,
         host: String,
@@ -1911,6 +1955,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val finalPath = path.trim().ifBlank { source.defaultPath }
         val finalPort = port.trim().ifBlank { source.defaultPort }
         val finalUser = user.trim().ifBlank { "admin" }
+        val rawUserInput = user.trim()
+
         val updatedMeta = base.copy(
             host = finalHost,
             path = finalPath,
@@ -1929,15 +1975,36 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             user = finalUser,
             encoding = encoding
         )
+
         uiState = uiState.copy(
             storageMeta = uiState.storageMeta + (source to updatedMeta),
             profiles = uiState.profiles + (source to listOf(newProfile)),
             networkPasswords = uiState.networkPasswords + (source to password),
-            networkModalSource = null
+            connectedSources = uiState.connectedSources - source,
+            networkModalSource = null,
+            toastMessage = "Đang kiểm tra kết nối ${source.label} ($finalHost:$finalPort)..."
         )
         setSource(source, recordHistory = true)
-        val authNote = if (password.isNotEmpty()) " • có mật khẩu" else ""
-        showToast("Đã kết nối ${source.label} ($finalHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}$authNote).")
+
+        Thread {
+            val (verified, statusMsg) = verifyNetworkConnection(
+                source = source,
+                host = finalHost,
+                portStr = finalPort,
+                user = rawUserInput,
+                password = password
+            )
+            mainHandler.post {
+                uiState = uiState.copy(
+                    connectedSources = if (verified) {
+                        uiState.connectedSources + source
+                    } else {
+                        uiState.connectedSources - source
+                    },
+                    toastMessage = if (verified) "$statusMsg (đã lưu cấu hình)." else statusMsg
+                )
+            }
+        }.start()
     }
 
     fun setShowSettings(show: Boolean) {
