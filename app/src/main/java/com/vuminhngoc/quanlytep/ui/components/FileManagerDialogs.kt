@@ -185,8 +185,18 @@ fun FileManagerDialogsHost(
             source = netSource,
             meta = state.storageMeta[netSource] ?: SeedDataRepository.defaultMetadataMap().getValue(netSource),
             profiles = state.profiles[netSource].orEmpty(),
-            onSave = { host, path, port, mode, user, enc ->
-                viewModel.saveNetworkConfig(netSource, host, path, port, mode, user, enc)
+            initialPassword = state.networkPasswords[netSource].orEmpty(),
+            onSave = { host, path, port, mode, user, enc, password ->
+                viewModel.saveNetworkConfig(
+                    source = netSource,
+                    host = host,
+                    path = path,
+                    port = port,
+                    mode = mode,
+                    user = user,
+                    encoding = enc,
+                    password = password
+                )
             },
             onDismiss = { viewModel.closeNetworkModal() }
         )
@@ -1187,7 +1197,8 @@ private fun NetworkConfigDialog(
     source: StorageSource,
     meta: StorageMetadata,
     profiles: List<NetworkProfile>,
-    onSave: (String, String, String, String, String, String) -> Unit,
+    initialPassword: String = "",
+    onSave: (String, String, String, String, String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var host by remember(source) { mutableStateOf(meta.host) }
@@ -1196,6 +1207,8 @@ private fun NetworkConfigDialog(
     var mode by remember(source) { mutableStateOf(meta.mode) }
     var user by remember(source) { mutableStateOf(meta.user) }
     var encoding by remember(source) { mutableStateOf(meta.encoding) }
+    var password by remember(source, initialPassword) { mutableStateOf(initialPassword) }
+    var showPassword by remember(source) { mutableStateOf(false) }
     var testResult by remember(source) { mutableStateOf("") }
 
     BaseModalCard(
@@ -1207,7 +1220,7 @@ private fun NetworkConfigDialog(
                 testResult = "Kết nối thành công tới $host:$port ($mode)."
             }) { Text("Kiểm tra") }
             Spacer(Modifier.width(6.dp))
-            Button(onClick = { onSave(host, path, port, mode, user, encoding) }) { Text("Lưu & Kết nối") }
+            Button(onClick = { onSave(host, path, port, mode, user, encoding, password) }) { Text("Lưu & Kết nối") }
         }
     ) {
         OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Địa chỉ IP / Hostname") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1220,6 +1233,27 @@ private fun NetworkConfigDialog(
             OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Tên đăng nhập") }, singleLine = true, modifier = Modifier.weight(1f))
             OutlinedTextField(value = encoding, onValueChange = { encoding = it }, label = { Text("Bảng mã") }, singleLine = true, modifier = Modifier.weight(1f))
         }
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Mật khẩu") },
+            placeholder = { Text("Nhập mật khẩu đăng nhập") },
+            singleLine = true,
+            visualTransformation = if (showPassword) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showPassword) "Ẩn mật khẩu" else "Hiện mật khẩu"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
         if (testResult.isNotEmpty()) {
             Text(testResult, fontSize = 12.sp, color = LocalExtendedColors.current.success)
         }
