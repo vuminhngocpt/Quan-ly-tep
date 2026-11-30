@@ -98,6 +98,7 @@ fun FileListRowCard(
     isSelected: Boolean = selected,
     showCheckbox: Boolean = true,
     showSize: Boolean = true,
+    showMoreButton: Boolean = false,
     compact: Boolean = false,
     compactMode: Boolean = compact,
     onClick: () -> Unit,
@@ -185,16 +186,18 @@ fun FileListRowCard(
                 }
             }
 
-            IconButton(
-                onClick = onEditClick,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = "Tùy chọn",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (showMoreButton) {
+                IconButton(
+                    onClick = onEditClick,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "Tùy chọn",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -208,6 +211,7 @@ fun FileGridTileCard(
     isSelected: Boolean = selected,
     showCheckbox: Boolean = true,
     showSize: Boolean = true,
+    showMoreButton: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleSelect: () -> Unit = {},
@@ -258,16 +262,18 @@ fun FileGridTileCard(
                 } else {
                     Spacer(modifier = Modifier.size(20.dp))
                 }
-                IconButton(
-                    onClick = onEditClick,
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = "Tùy chọn",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                if (showMoreButton) {
+                    IconButton(
+                        onClick = onEditClick,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Tùy chọn",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
