@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
+import java.io.File
 
 @Composable
 fun ItemTypeBadge(
@@ -56,6 +58,38 @@ private fun kindStyle(kind: ItemKind): Triple<Color, Color, ImageVector> {
     }
 }
 
+private fun resolveFolderItemCount(item: FileNode): Int {
+    val children = item.children
+    if (!children.isNullOrEmpty()) return children.size
+
+    // Nếu có các thuộc tính đếm sẵn trên FileNode thì dùng
+    val propCount = runCatching {
+        val kClass = item::class
+        val candidateNames = listOf("childCount", "itemCount", "fileCount", "childrenCount", "count")
+        val prop = kClass.members.firstOrNull { it.name in candidateNames }
+        val raw = prop?.call(item)
+        when (raw) {
+            is Int -> raw
+            is Long -> raw.toInt()
+            is Number -> raw.toInt()
+            else -> null
+        }
+    }.getOrNull()
+    if (propCount != null && propCount > 0) return propCount
+
+    // Thử đếm trực tiếp từ đường dẫn thực tế nếu có quyền đọc thư mục
+    val rawPath = item.realFilePath?.trim().orEmpty()
+    if (rawPath.isNotEmpty() && !rawPath.startsWith("content://")) {
+        val dir = File(rawPath)
+        if (dir.exists() && dir.isDirectory) {
+            val list = runCatching { dir.list() }.getOrNull()
+            if (list != null) return list.size
+        }
+    }
+
+    return children?.size ?: 0
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileListRowCard(
@@ -77,7 +111,9 @@ fun FileListRowCard(
     val effectiveSelected = isSelected || selected
     val effectiveCompact = compactMode || compact
     val kind = item.detectKind()
-    val childCount = if (item.isFolder) item.children?.size ?: 0 else 0
+    val childCount = remember(item) {
+        if (item.isFolder) resolveFolderItemCount(item) else 0
+    }
 
     Surface(
         modifier = modifier
@@ -182,7 +218,9 @@ fun FileGridTileCard(
     val colors = LocalExtendedColors.current
     val effectiveSelected = isSelected || selected
     val kind = item.detectKind()
-    val childCount = if (item.isFolder) item.children?.size ?: 0 else 0
+    val childCount = remember(item) {
+        if (item.isFolder) resolveFolderItemCount(item) else 0
+    }
 
     Surface(
         modifier = modifier
