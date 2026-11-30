@@ -3,10 +3,8 @@ package com.vuminhngoc.quanlytep.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -54,8 +52,7 @@ private fun kindStyle(kind: ItemKind): Triple<Color, Color, ImageVector> {
         ItemKind.AUDIO -> Triple(Color(0xFFEC4899).copy(alpha = 0.16f), Color(0xFFDB2777), Icons.Outlined.MusicNote)
         ItemKind.DOC -> Triple(Color(0xFF3B82F6).copy(alpha = 0.16f), Color(0xFF2563EB), Icons.Outlined.Description)
         ItemKind.ARCHIVE -> Triple(Color(0xFFF97316).copy(alpha = 0.16f), Color(0xFFEA580C), Icons.Outlined.FolderZip)
-        ItemKind.APK -> Triple(Color(0xFF22C55E).copy(alpha = 0.16f), Color(0xFF16A34A), Icons.Outlined.Android)
-        ItemKind.OTHER -> Triple(Color(0xFF64748B).copy(alpha = 0.16f), Color(0xFF475569), Icons.Outlined.InsertDriveFile)
+        ItemKind.FILE -> Triple(Color(0xFF64748B).copy(alpha = 0.16f), Color(0xFF475569), Icons.Outlined.InsertDriveFile)
     }
 }
 
@@ -63,16 +60,22 @@ private fun kindStyle(kind: ItemKind): Triple<Color, Color, ImageVector> {
 @Composable
 fun FileListRowCard(
     item: FileNode,
-    selected: Boolean,
-    showSize: Boolean,
-    compact: Boolean,
+    selected: Boolean = false,
+    isSelected: Boolean = selected,
+    showCheckbox: Boolean = true,
+    showSize: Boolean = true,
+    compact: Boolean = false,
+    compactMode: Boolean = compact,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleSelect: () -> Unit,
-    onMoreClick: () -> Unit,
+    onToggleSelect: () -> Unit = {},
+    onMoreClick: () -> Unit = {},
+    onEditClick: () -> Unit = onMoreClick,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalExtendedColors.current
+    val effectiveSelected = isSelected || selected
+    val effectiveCompact = compactMode || compact
     val kind = item.detectKind()
     val childCount = if (item.isFolder) item.children?.size ?: 0 else 0
 
@@ -85,28 +88,30 @@ fun FileListRowCard(
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) colors.accent.copy(alpha = 0.10f) else colors.surface,
+        color = if (effectiveSelected) colors.accent.copy(alpha = 0.10f) else colors.surface,
         border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) colors.accent else colors.border
+            width = if (effectiveSelected) 1.5.dp else 1.dp,
+            color = if (effectiveSelected) colors.accent else colors.border
         )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = if (compact) 7.dp else 10.dp),
+                .padding(horizontal = 10.dp, vertical = if (effectiveCompact) 7.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { onToggleSelect() },
-                modifier = Modifier.size(22.dp)
-            )
+            if (showCheckbox) {
+                Checkbox(
+                    checked = effectiveSelected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.size(22.dp)
+                )
+            }
 
             ItemTypeBadge(
                 kind = kind,
-                modifier = Modifier.size(if (compact) 36.dp else 42.dp)
+                modifier = Modifier.size(if (effectiveCompact) 36.dp else 42.dp)
             )
 
             Column(
@@ -115,7 +120,7 @@ fun FileListRowCard(
             ) {
                 Text(
                     text = item.name,
-                    fontSize = if (compact) 13.sp else 14.sp,
+                    fontSize = if (effectiveCompact) 13.sp else 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.text,
                     maxLines = 1,
@@ -145,7 +150,7 @@ fun FileListRowCard(
             }
 
             IconButton(
-                onClick = onMoreClick,
+                onClick = onEditClick,
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
@@ -163,15 +168,19 @@ fun FileListRowCard(
 @Composable
 fun FileGridTileCard(
     item: FileNode,
-    selected: Boolean,
-    showSize: Boolean,
+    selected: Boolean = false,
+    isSelected: Boolean = selected,
+    showCheckbox: Boolean = true,
+    showSize: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleSelect: () -> Unit,
-    onMoreClick: () -> Unit,
+    onToggleSelect: () -> Unit = {},
+    onMoreClick: () -> Unit = {},
+    onEditClick: () -> Unit = onMoreClick,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalExtendedColors.current
+    val effectiveSelected = isSelected || selected
     val kind = item.detectKind()
     val childCount = if (item.isFolder) item.children?.size ?: 0 else 0
 
@@ -184,10 +193,10 @@ fun FileGridTileCard(
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) colors.accent.copy(alpha = 0.10f) else colors.surface,
+        color = if (effectiveSelected) colors.accent.copy(alpha = 0.10f) else colors.surface,
         border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) colors.accent else colors.border
+            width = if (effectiveSelected) 1.5.dp else 1.dp,
+            color = if (effectiveSelected) colors.accent else colors.border
         )
     ) {
         Column(
@@ -202,13 +211,17 @@ fun FileGridTileCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Checkbox(
-                    checked = selected,
-                    onCheckedChange = { onToggleSelect() },
-                    modifier = Modifier.size(20.dp)
-                )
+                if (showCheckbox) {
+                    Checkbox(
+                        checked = effectiveSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.size(20.dp))
+                }
                 IconButton(
-                    onClick = onMoreClick,
+                    onClick = onEditClick,
                     modifier = Modifier.size(26.dp)
                 ) {
                     Icon(
