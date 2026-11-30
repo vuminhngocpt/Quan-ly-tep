@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.vuminhngoc.quanlytep.data.AudioPlayerController
+import com.vuminhngoc.quanlytep.data.Azw3Reader
 import com.vuminhngoc.quanlytep.data.FileDetailReader
 import com.vuminhngoc.quanlytep.data.FtpRemoteSession
 import com.vuminhngoc.quanlytep.data.RemoteSession
@@ -1069,9 +1070,42 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         return extractedCount
     }
 
+    private fun resolveTargetFileForItem(item: FileNode): File {
+        item.realFilePath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val direct = File(raw)
+            if (direct.exists()) return direct
+            if (raw.startsWith("/sdcard/")) {
+                val alt = File(raw.replaceFirst("/sdcard/", "/storage/emulated/0/"))
+                if (alt.exists()) return alt
+            }
+        }
+        val curDir = File(uiState.currentPath())
+        val inCur = File(curDir, item.name)
+        if (inCur.exists()) return inCur
+        return item.realFilePath?.takeIf { it.isNotBlank() }?.let { File(it) } ?: inCur
+    }
+
     fun onItemClick(item: FileNode) {
         if (uiState.selectMode || uiState.selectedIds.isNotEmpty()) {
             toggleSelectId(item.id)
+            return
+        }
+        if (Azw3Reader.isAzw3File(item.name)) {
+            val loadingNode = item.copy(
+                textContent = item.textContent.ifBlank { "Đang đọc nội dung tệp ${item.name}..." }
+            )
+            uiState = uiState.copy(docModalTarget = loadingNode)
+            val targetFile = resolveTargetFileForItem(item)
+            Thread {
+                val extracted = Azw3Reader.extractReadableText(targetFile)
+                mainHandler.post {
+                    if (uiState.docModalTarget?.id == item.id) {
+                        uiState = uiState.copy(
+                            docModalTarget = uiState.docModalTarget?.copy(textContent = extracted)
+                        )
+                    }
+                }
+            }.start()
             return
         }
         when (item.detectKind()) {
