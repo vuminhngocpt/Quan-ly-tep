@@ -66,5 +66,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("net.lingala.zip4j:zip4j:2.11.5")
+    implementation("commons-net:commons-net:3.11.1")
+    implementation("com.hierynomus:smbj:0.13.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
