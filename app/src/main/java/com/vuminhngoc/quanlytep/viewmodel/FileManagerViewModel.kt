@@ -1092,7 +1092,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
         if (Azw3Reader.isAzw3File(item.name)) {
             val loadingNode = item.copy(
-                textContent = item.textContent.ifBlank { "Đang đọc nội dung tệp ${item.name}..." }
+                textContent = item.textContent?.ifBlank { null } ?: "Đang đọc nội dung tệp ${item.name}..."
             )
             uiState = uiState.copy(docModalTarget = loadingNode)
             val targetFile = resolveTargetFileForItem(item)
