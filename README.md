@@ -13,6 +13,6 @@
   - tệp apk mình sẽ cập nhật link sau bạn có thể tải trực tiếp từ Github bản mới nhất (lưu ý hãy xóa bản cũ vì mình sẽ không fix lỗi để cập nhật trực tiếp từ phiên bản cũ nếu còn bản cũ trên máy sẽ báo lỗi ngay khi cài)
  ## Hãy Hỗ Trợ Tôi Hoàn Thiện Dự Án Này 
  - tôi có một mình nên làm không nhanh
- - một số lỗi phải mất hàng tuần để fix vì quỹ thời gian của tôi không có nhiều 
+ - một số lỗi phải mất hàng tuần để fix vì quỹ thời gian của tôi không có nhiều , thiết bị cũng không có để test hoạt động thực tế hazz làm vì đam mê thui bạn nào có thiết bị đầy đủ hãy giúp tôi test hoặc cho tôi mượn hoặc hỗ trợ tôi nếu có thể để ứng dụng chạy mượt nhất có thể hiện tại tôi viết code bằng ios và test bằng máy samsung 
  - hãy gửi lỗi cho tôi hoặc hỗ trợ tôi qua email : vuminhngocpt@gmail.com
  - cho tôi xin cốc cafe để có động lực làm , cảm ơn bạn trước nhóa [![IMG-5487.jpg](https://i.postimg.cc/ZRSVmVM8/IMG-5487.jpg)](https://postimg.cc/Z9wrFFZn)
