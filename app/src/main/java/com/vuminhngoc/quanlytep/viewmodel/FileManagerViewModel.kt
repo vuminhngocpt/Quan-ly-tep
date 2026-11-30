@@ -24,6 +24,7 @@ import net.lingala.zip4j.model.enums.CompressionLevel
 import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
 import org.apache.commons.compress.PasswordRequiredException
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -732,9 +733,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             szf.use { archiveReader ->
                 while (true) {
                     val entry = archiveReader.nextEntry ?: break
-                    if (entry.hasAntiItem()) continue
                     if (result.size >= maxEntries) continue
-                    val cleanName = entry.name.replace('\\', '/').trim('/')
+                    val cleanName = entry.name.orEmpty().replace('\\', '/').trim('/')
                     if (cleanName.isNotEmpty()) {
                         val sizeText = if (entry.isDirectory) {
                             ""
@@ -814,30 +814,29 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         szf.use { archiveReader ->
-            val allEntries = archiveReader.entries.orEmpty().filter { !it.hasAntiItem() }
-            val matchingEntries = allEntries.filter { entry ->
-                val cleanEntryName = entry.name.replace('\\', '/').trim('/')
+            val allEntries: List<SevenZArchiveEntry> = archiveReader.entries.toList()
+            val matchingEntries = allEntries.filter { entry: SevenZArchiveEntry ->
+                val cleanEntryName = entry.name.orEmpty().replace('\\', '/').trim('/')
                 cleanEntryName.isNotEmpty() && (
                     extractAll ||
                         cleanEntryName in selectedNames ||
-                        selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
+                        selectedNames.any { sel: String -> cleanEntryName.startsWith("$sel/") }
                     )
             }
             val totalEntries = matchingEntries.size.coerceAtLeast(1)
-            val totalBytes = matchingEntries.sumOf {
-                if (it.isDirectory) 0L else it.size.coerceAtLeast(0L)
+            val totalBytes = matchingEntries.sumOf { entry: SevenZArchiveEntry ->
+                if (entry.isDirectory) 0L else entry.size.coerceAtLeast(0L)
             }
             var doneBytes = 0L
 
             while (true) {
-                val entry = archiveReader.nextEntry ?: break
-                if (entry.hasAntiItem()) continue
-                val cleanEntryName = entry.name.replace('\\', '/').trim('/')
+                val entry: SevenZArchiveEntry = archiveReader.nextEntry ?: break
+                val cleanEntryName = entry.name.orEmpty().replace('\\', '/').trim('/')
                 if (cleanEntryName.isEmpty()) continue
 
                 val matchesSelection = extractAll ||
                     cleanEntryName in selectedNames ||
-                    selectedNames.any { sel -> cleanEntryName.startsWith("$sel/") }
+                    selectedNames.any { sel: String -> cleanEntryName.startsWith("$sel/") }
                 if (!matchesSelection) continue
 
                 val outFile = File(baseDir, cleanEntryName)
@@ -848,19 +847,21 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         extractedCount++
                     } else {
                         outFile.parentFile?.mkdirs()
-                        BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
-                            while (true) {
-                                val n = archiveReader.read(buf)
-                                if (n <= 0) break
-                                bos.write(buf, 0, n)
-                                doneBytes += n
-                                if (totalBytes > 0L) {
-                                    val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 99)
-                                    if (pct != lastReportedPct) {
-                                        lastReportedPct = pct
-                                        onProgress(pct / 100f)
+                        archiveReader.getInputStream(entry).use { entryStream ->
+                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                while (true) {
+                                    val n = entryStream.read(buf)
+                                    if (n <= 0) break
+                                    bos.write(buf, 0, n)
+                                    doneBytes += n
+                                    if (totalBytes > 0L) {
+                                        val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
+                                            .toInt()
+                                            .coerceIn(0, 99)
+                                        if (pct != lastReportedPct) {
+                                            lastReportedPct = pct
+                                            onProgress(pct / 100f)
+                                        }
                                     }
                                 }
                             }
