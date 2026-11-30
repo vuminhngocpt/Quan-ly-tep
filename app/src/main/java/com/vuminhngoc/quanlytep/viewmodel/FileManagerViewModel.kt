@@ -1085,27 +1085,41 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         return item.realFilePath?.takeIf { it.isNotBlank() }?.let { File(it) } ?: inCur
     }
 
+    private fun openAzw3Document(item: FileNode) {
+        val currentText = item.textContent
+        val loadingText = if (!currentText.isNullOrBlank()) {
+            currentText
+        } else {
+            "Đang đọc nội dung tệp ${item.name}..."
+        }
+        val loadingNode = item.copy(textContent = loadingText)
+        uiState = uiState.copy(docModalTarget = loadingNode)
+
+        val targetFile = resolveTargetFileForItem(item)
+        Thread {
+            val extracted = runCatching {
+                Azw3Reader.extractReadableText(targetFile)
+            }.getOrElse { err ->
+                "Không thể đọc nội dung tệp \"${item.name}\": ${err.message ?: err.javaClass.simpleName}"
+            }
+            mainHandler.post {
+                val activeModal = uiState.docModalTarget
+                if (activeModal != null && activeModal.id == item.id) {
+                    uiState = uiState.copy(
+                        docModalTarget = activeModal.copy(textContent = extracted)
+                    )
+                }
+            }
+        }.start()
+    }
+
     fun onItemClick(item: FileNode) {
         if (uiState.selectMode || uiState.selectedIds.isNotEmpty()) {
             toggleSelectId(item.id)
             return
         }
         if (Azw3Reader.isAzw3File(item.name)) {
-            val loadingNode = item.copy(
-                textContent = item.textContent?.ifBlank { null } ?: "Đang đọc nội dung tệp ${item.name}..."
-            )
-            uiState = uiState.copy(docModalTarget = loadingNode)
-            val targetFile = resolveTargetFileForItem(item)
-            Thread {
-                val extracted = Azw3Reader.extractReadableText(targetFile)
-                mainHandler.post {
-                    if (uiState.docModalTarget?.id == item.id) {
-                        uiState = uiState.copy(
-                            docModalTarget = uiState.docModalTarget?.copy(textContent = extracted)
-                        )
-                    }
-                }
-            }.start()
+            openAzw3Document(item)
             return
         }
         when (item.detectKind()) {
