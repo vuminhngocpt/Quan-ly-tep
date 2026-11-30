@@ -38,13 +38,11 @@ object Azw3Reader {
             return "Tệp AZW3 trống."
         }
 
-        // 1. Thử đọc cấu trúc PalmDB / MOBI / AZW3 chuẩn
         val pdbText = extractFromPalmDb(bytes, maxChars)
         if (!pdbText.isNullOrBlank()) {
             return pdbText
         }
 
-        // 2. Fallback nếu không phải PalmDB chuẩn
         val fallback = extractCleanHtmlOrText(bytes, StandardCharsets.UTF_8, maxChars)
         if (fallback.isNotBlank()) {
             return fallback
@@ -54,7 +52,6 @@ object Azw3Reader {
     }
 
     private fun extractFromPalmDb(bytes: ByteArray, maxChars: Int): String? {
-        // PalmDB header tối thiểu 78 bytes, mỗi record entry 8 bytes
         if (bytes.size < 86) return null
 
         val typeStr = ascii(bytes, 60, 4)
@@ -67,7 +64,7 @@ object Azw3Reader {
 
         val offsets = IntArray(numRecords)
         for (i in 0 until numRecords) {
-            offsets[i] = readUInt32BE(bytes, 78 + i * 8)
+            offsets[i] = readUInt32BE(bytes, 78 + i * 8).toInt()
         }
 
         fun recordSlice(index: Int): ByteArray? {
@@ -81,11 +78,10 @@ object Azw3Reader {
         val rec0 = recordSlice(0) ?: return null
         if (rec0.size < 16) return null
 
-        val compression = readUInt16BE(rec0, 0) // 1 = none, 2 = PalmDOC, 17480 = HUFF/CDIC
+        val compression = readUInt16BE(rec0, 0)
         val textRecordCount = readUInt16BE(rec0, 8).coerceAtLeast(0)
         val encryptionType = if (rec0.size >= 14) readUInt16BE(rec0, 12) else 0
 
-        // Kiểm tra MOBI header nếu có
         var charset: Charset = StandardCharsets.UTF_8
         val mobiIndex = findAscii(rec0, "MOBI", 16, minOf(rec0.size, 260))
         if (mobiIndex >= 0 && mobiIndex + 28 <= rec0.size) {
@@ -176,7 +172,6 @@ object Azw3Reader {
                     }
                 }
                 else -> {
-                    // 0xC0..0xFF -> space + (c ^ 0x80)
                     out.write(' '.code)
                     out.write(c xor 0x80)
                 }
@@ -304,11 +299,11 @@ object Azw3Reader {
         return ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
     }
 
-    private fun readUInt32BE(bytes: ByteArray, offset: Int): Int {
-        return ((bytes[offset].toInt() and 0xFF) shl 24) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-            (bytes[offset + 3].toInt() and 0xFF)
+    private fun readUInt32BE(bytes: ByteArray, offset: Int): Long {
+        return (((bytes[offset].toInt() and 0xFF).toLong()) shl 24) or
+            (((bytes[offset + 1].toInt() and 0xFF).toLong()) shl 16) or
+            (((bytes[offset + 2].toInt() and 0xFF).toLong()) shl 8) or
+            ((bytes[offset + 3].toInt() and 0xFF).toLong())
     }
 
     private fun findAscii(haystack: ByteArray, needle: String, from: Int, toExclusive: Int): Int {
