@@ -17,13 +17,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,10 +38,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -382,8 +390,8 @@ private fun renderPdfPageBitmap(
     context: Context,
     rawPath: String?,
     pageIndex: Int,
-    maxWidthPx: Int = 1280,
-    maxHeightPx: Int = 1800
+    maxWidthPx: Int = 1440,
+    maxHeightPx: Int = 2048
 ): PdfRenderedPageResult {
     val (pfd, openError) = openPdfDescriptor(context, rawPath)
     if (pfd == null) {
@@ -1009,6 +1017,256 @@ private fun MediaViewerDialog(
 }
 
 @Composable
+private fun PdfPagePickerDialog(
+    currentPage: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onSelectPage: (Int) -> Unit
+) {
+    val colors = LocalExtendedColors.current
+    var pageInput by remember(currentPage) { mutableStateOf(currentPage.toString()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun confirmJump() {
+        val parsed = pageInput.trim().toIntOrNull()
+        if (parsed == null || parsed !in 1..totalPages) {
+            errorMsg = "Nhập số trang từ 1 đến $totalPages"
+        } else {
+            onSelectPage(parsed)
+            onDismiss()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chọn trang PDF (1 – $totalPages)", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = pageInput,
+                    onValueChange = { raw ->
+                        pageInput = raw.filter { it.isDigit() }
+                        errorMsg = null
+                    },
+                    label = { Text("Số trang") },
+                    singleLine = true,
+                    isError = errorMsg != null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardActions = KeyboardActions(onDone = { confirmJump() }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorMsg?.let { msg ->
+                    Text(text = msg, color = colors.danger, fontSize = 12.sp)
+                }
+                if (totalPages > 1) {
+                    Slider(
+                        value = (pageInput.toIntOrNull() ?: currentPage).coerceIn(1, totalPages).toFloat(),
+                        onValueChange = {
+                            pageInput = it.toInt().coerceIn(1, totalPages).toString()
+                            errorMsg = null
+                        },
+                        valueRange = 1f..totalPages.toFloat(),
+                        steps = if (totalPages in 2..30) totalPages - 2 else 0
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { confirmJump() }) { Text("Đi tới") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Hủy") }
+        }
+    )
+}
+
+@Composable
+private fun PdfFullScreenOverlay(
+    fileName: String,
+    currentPage: Int,
+    totalPages: Int,
+    pdfResult: PdfRenderedPageResult?,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onOpenPagePicker: () -> Unit,
+    onExitFullScreen: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var scale by remember(currentPage) { mutableFloatStateOf(1f) }
+    var offsetX by remember(currentPage) { mutableFloatStateOf(0f) }
+    var offsetY by remember(currentPage) { mutableFloatStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            if (nextScale > 1f) {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    pdfResult == null -> {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    pdfResult.bitmap != null -> {
+                        Image(
+                            bitmap = pdfResult.bitmap,
+                            contentDescription = "$fileName - Trang $currentPage",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offsetX,
+                                    translationY = offsetY
+                                )
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = pdfResult.errorMessage ?: "Không thể hiển thị tệp PDF.",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // Thanh điều khiển trên cùng khi toàn màn hình
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = fileName,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onExitFullScreen, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.FullscreenExit,
+                        contentDescription = "Thoát toàn màn hình",
+                        tint = Color.White
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Đóng",
+                        tint = Color.White
+                    )
+                }
+            }
+
+            // Thanh chuyển trang & chọn trang ở dưới khi toàn màn hình
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF1E1F24).copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    IconButton(
+                        onClick = onPrevPage,
+                        enabled = totalPages > 0 && currentPage > 1,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Trang trước",
+                            tint = if (totalPages > 0 && currentPage > 1) Color.White else Color.White.copy(alpha = 0.35f)
+                        )
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = totalPages > 0, onClick = onOpenPagePicker),
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.14f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = if (totalPages > 0) "Trang $currentPage / $totalPages" else "Đang tải...",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (totalPages > 0) {
+                                Icon(
+                                    imageVector = Icons.Outlined.UnfoldMore,
+                                    contentDescription = "Chọn trang",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onNextPage,
+                        enabled = totalPages > 0 && currentPage < totalPages,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = "Trang sau",
+                            tint = if (totalPages > 0 && currentPage < totalPages) Color.White else Color.White.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DocumentViewerDialog(
     item: FileNode,
     onSaveText: (String) -> Unit,
@@ -1029,6 +1287,11 @@ private fun DocumentViewerDialog(
     var searchQuery by remember(item.id) { mutableStateOf("") }
     var draft by remember(item.id, initialText) { mutableStateOf(initialText) }
     var pdfPageIdx by remember(item.id) { mutableIntStateOf(0) }
+    var isPdfFullScreen by remember(item.id) { mutableStateOf(false) }
+    var showPagePicker by remember(item.id) { mutableStateOf(false) }
+    var pdfZoom by remember(item.id, pdfPageIdx) { mutableFloatStateOf(1f) }
+    var pdfPanX by remember(item.id, pdfPageIdx) { mutableFloatStateOf(0f) }
+    var pdfPanY by remember(item.id, pdfPageIdx) { mutableFloatStateOf(0f) }
 
     val pdfResult by produceState<PdfRenderedPageResult?>(
         initialValue = null,
@@ -1051,6 +1314,7 @@ private fun DocumentViewerDialog(
 
     val pdfPageCount = pdfResult?.pageCount?.takeIf { it > 0 } ?: 0
     val safePdfPageIdx = if (pdfPageCount > 0) pdfPageIdx.coerceIn(0, pdfPageCount - 1) else 0
+    val currentPageNumber = safePdfPageIdx + 1
 
     LaunchedEffect(pdfPageCount) {
         if (pdfPageCount > 0 && pdfPageIdx >= pdfPageCount) {
@@ -1058,9 +1322,51 @@ private fun DocumentViewerDialog(
         }
     }
 
+    if (isPdf && showPagePicker && pdfPageCount > 0) {
+        PdfPagePickerDialog(
+            currentPage = currentPageNumber,
+            totalPages = pdfPageCount,
+            onDismiss = { showPagePicker = false },
+            onSelectPage = { targetPage ->
+                pdfPageIdx = (targetPage - 1).coerceIn(0, pdfPageCount - 1)
+                pdfZoom = 1f
+                pdfPanX = 0f
+                pdfPanY = 0f
+            }
+        )
+    }
+
+    if (isPdf && isPdfFullScreen) {
+        PdfFullScreenOverlay(
+            fileName = item.name,
+            currentPage = currentPageNumber,
+            totalPages = pdfPageCount,
+            pdfResult = pdfResult,
+            onPrevPage = {
+                if (safePdfPageIdx > 0) {
+                    pdfPageIdx = safePdfPageIdx - 1
+                }
+            },
+            onNextPage = {
+                if (safePdfPageIdx < pdfPageCount - 1) {
+                    pdfPageIdx = safePdfPageIdx + 1
+                }
+            },
+            onOpenPagePicker = {
+                if (pdfPageCount > 0) showPagePicker = true
+            },
+            onExitFullScreen = { isPdfFullScreen = false },
+            onDismiss = {
+                isPdfFullScreen = false
+                onDismiss()
+            }
+        )
+        return
+    }
+
     val activeContent = if (isPdf) {
         val pageLabel = if (pdfPageCount > 0) {
-            "Trang ${safePdfPageIdx + 1} / $pdfPageCount"
+            "Trang $currentPageNumber / $pdfPageCount"
         } else {
             "Trang ${pdfPageIdx + 1}"
         }
@@ -1087,6 +1393,21 @@ private fun DocumentViewerDialog(
         onDismiss = onDismiss,
         wide = true,
         footer = {
+            if (isPdf) {
+                OutlinedButton(
+                    onClick = { isPdfFullScreen = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fullscreen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Toàn màn hình", fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             OutlinedButton(onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText(item.name, activeContent))
@@ -1132,16 +1453,58 @@ private fun DocumentViewerDialog(
                     onClick = { if (safePdfPageIdx > 0) pdfPageIdx = safePdfPageIdx - 1 },
                     enabled = pdfPageCount > 0 && safePdfPageIdx > 0
                 ) { Text("← Trước") }
-                Text(
-                    text = if (pdfPageCount > 0) "Trang ${safePdfPageIdx + 1} / $pdfPageCount" else "Đang tải PDF...",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    color = colors.text
-                )
+
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = pdfPageCount > 0) { showPagePicker = true },
+                    shape = CircleShape,
+                    color = colors.surface2,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (pdfPageCount > 0) {
+                                "Trang $currentPageNumber / $pdfPageCount"
+                            } else {
+                                "Đang tải PDF..."
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = colors.text
+                        )
+                        if (pdfPageCount > 0) {
+                            Icon(
+                                imageVector = Icons.Outlined.UnfoldMore,
+                                contentDescription = "Chọn trang",
+                                tint = colors.accentText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+
                 OutlinedButton(
                     onClick = { if (safePdfPageIdx < pdfPageCount - 1) pdfPageIdx = safePdfPageIdx + 1 },
                     enabled = pdfPageCount > 0 && safePdfPageIdx < pdfPageCount - 1
                 ) { Text("Sau →") }
+            }
+
+            if (pdfPageCount > 1) {
+                Slider(
+                    value = currentPageNumber.toFloat(),
+                    onValueChange = { value ->
+                        val targetPage = value.toInt().coerceIn(1, pdfPageCount)
+                        pdfPageIdx = targetPage - 1
+                    },
+                    valueRange = 1f..pdfPageCount.toFloat(),
+                    steps = if (pdfPageCount in 2..30) pdfPageCount - 2 else 0,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -1164,7 +1527,20 @@ private fun DocumentViewerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 240.dp, max = 420.dp)
-                        .padding(10.dp),
+                        .padding(10.dp)
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextZoom = (pdfZoom * zoom).coerceIn(1f, 3.5f)
+                                pdfZoom = nextZoom
+                                if (nextZoom > 1f) {
+                                    pdfPanX += pan.x
+                                    pdfPanY += pan.y
+                                } else {
+                                    pdfPanX = 0f
+                                    pdfPanY = 0f
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     val currentResult = pdfResult
@@ -1175,13 +1551,19 @@ private fun DocumentViewerDialog(
                         currentResult.bitmap != null -> {
                             Image(
                                 bitmap = currentResult.bitmap,
-                                contentDescription = "${item.name} - Trang ${safePdfPageIdx + 1}",
+                                contentDescription = "${item.name} - Trang $currentPageNumber",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 220.dp, max = 400.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color.White)
+                                    .graphicsLayer(
+                                        scaleX = pdfZoom,
+                                        scaleY = pdfZoom,
+                                        translationX = pdfPanX,
+                                        translationY = pdfPanY
+                                    )
                             )
                         }
                         else -> {
