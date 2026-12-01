@@ -64,6 +64,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 
+private data class PdfRenderResult(
+    val pageCount: Int,
+    val bitmap: Bitmap?,
+    val errorMessage: String?
+)
+
 @Composable
 fun FileManagerDialogsHost(
     state: FileManagerUiState,
@@ -287,6 +293,42 @@ private fun extractPageCountHint(raw: String?): Int? {
     return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1)
 }
 
+private fun renderPdfPage(
+    targetFile: File,
+    pageNumber: Int,
+    fallbackPageCount: Int
+): PdfRenderResult {
+    var pfd: ParcelFileDescriptor? = null
+    var renderer: PdfRenderer? = null
+    return try {
+        pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        renderer = PdfRenderer(pfd)
+        val count = renderer.pageCount.coerceAtLeast(1)
+        val safePageIndex = (pageNumber - 1).coerceIn(0, count - 1)
+        renderer.openPage(safePageIndex).use { page ->
+            val width = (page.width * 1.5f).toInt().coerceAtLeast(1)
+            val height = (page.height * 1.5f).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            PdfRenderResult(
+                pageCount = count,
+                bitmap = bitmap,
+                errorMessage = null
+            )
+        }
+    } catch (e: Exception) {
+        PdfRenderResult(
+            pageCount = fallbackPageCount.coerceAtLeast(1),
+            bitmap = null,
+            errorMessage = e.localizedMessage ?: "Không thể đọc nội dung tệp PDF."
+        )
+    } finally {
+        runCatching { renderer?.close() }
+        runCatching { pfd?.close() }
+    }
+}
+
 @Composable
 private fun PdfViewerDialog(
     fileName: String,
@@ -297,11 +339,13 @@ private fun PdfViewerDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalExtendedColors.current
+    val fallbackCount = totalPagesFallback.coerceAtLeast(1)
+
     var currentPage by remember(fileName, initialPage) {
         mutableIntStateOf(initialPage.coerceAtLeast(1))
     }
-    var pageCount by remember(fileName, pdfFile, totalPagesFallback) {
-        mutableIntStateOf(totalPagesFallback.coerceAtLeast(1))
+    var pageCount by remember(fileName, pdfFile, fallbackCount) {
+        mutableIntStateOf(fallbackCount)
     }
     var renderedBitmap by remember(fileName, pdfFile) {
         mutableStateOf<Bitmap?>(null)
@@ -320,48 +364,28 @@ private fun PdfViewerDialog(
         isLoading = true
         errorMessage = null
         val targetFile = pdfFile
-        if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
-            renderedBitmap = null
-            pageCount = totalPagesFallback.coerceAtLeast(1)
-            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
-            isLoading = false
-            return@LaunchedEffect
-        }
-
-        val result = withContext(Dispatchers.IO) {
-            var pfd: ParcelFileDescriptor? = null
-            var renderer: PdfRenderer? = null
-            try {
-                pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                renderer = PdfRenderer(pfd)
-                val count = renderer.pageCount.coerceAtLeast(1)
-                val safePage = (currentPage - 1).coerceIn(0, count - 1)
-                renderer.openPage(safePage).use { page ->
-                    val width = (page.width * 1.5f).toInt().coerceAtLeast(1)
-                    val height = (page.height * 1.5f).toInt().coerceAtLeast(1)
-                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    bmp.eraseColor(android.graphics.Color.WHITE)
-                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    Triple(count, bmp, null as String?)
-                }
-            } catch (e: Exception) {
-                Triple(
-                    totalPagesFallback.coerceAtLeast(1),
-                    null,
-                    e.localizedMessage ?: "Không thể đọc nội dung tệp PDF."
+        val result = if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
+            PdfRenderResult(
+                pageCount = fallbackCount,
+                bitmap = null,
+                errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
+            )
+        } else {
+            withContext(Dispatchers.IO) {
+                renderPdfPage(
+                    targetFile = targetFile,
+                    pageNumber = currentPage,
+                    fallbackPageCount = fallbackCount
                 )
-            } finally {
-                runCatching { renderer?.close() }
-                runCatching { pfd?.close() }
             }
         }
 
-        pageCount = result.first
+        pageCount = result.pageCount
         if (currentPage > pageCount) {
             currentPage = pageCount
         }
-        renderedBitmap = result.second
-        errorMessage = result.third
+        renderedBitmap = result.bitmap
+        errorMessage = result.errorMessage
         isLoading = false
     }
 
@@ -432,11 +456,12 @@ private fun PdfViewerDialog(
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    val activeBitmap = renderedBitmap
                     when {
                         isLoading -> CircularProgressIndicator()
-                        renderedBitmap != null -> {
+                        activeBitmap != null -> {
                             Image(
-                                bitmap = renderedBitmap!!.asImageBitmap(),
+                                bitmap = activeBitmap.asImageBitmap(),
                                 contentDescription = "$fileName - Trang $currentPage",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
@@ -1041,14 +1066,15 @@ private fun MediaViewerDialog(
                 .padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (kind == ItemKind.IMAGE && imageBitmap != null) {
+            val activeImage = imageBitmap
+            if (kind == ItemKind.IMAGE && activeImage != null) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Image(
-                        bitmap = imageBitmap!!,
+                        bitmap = activeImage,
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
