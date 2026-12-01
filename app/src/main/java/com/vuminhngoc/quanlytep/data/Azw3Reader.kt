@@ -205,7 +205,7 @@ object Azw3Reader {
             .replace(Regex("""(?is)<head[^>]*>.*?</head>"""), " ")
             .replace(Regex("""(?i)<br\s*/?>"""), "\n")
             .replace(Regex("""(?i)</(p|div|h1|h2|h3|h4|h5|h6|li|tr|blockquote|section|article|header|footer)>"""), "\n")
-            .replace(Regex("""<[^>]+>"""), " ")
+            .replace(Regex("""<[^>]*>?"""), " ")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
