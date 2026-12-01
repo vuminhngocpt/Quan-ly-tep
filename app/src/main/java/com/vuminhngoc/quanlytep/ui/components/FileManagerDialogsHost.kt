@@ -336,7 +336,12 @@ private suspend fun loadPdfPageState(
 ): PdfRenderResult {
     val safeFallback = fallbackPageCount.coerceAtLeast(1)
     return when {
-        targetFile == null || !targetFile.exists() || !targetFile.isFile -> PdfRenderResult(
+        targetFile == null -> PdfRenderResult(
+            pageCount = safeFallback,
+            bitmap = null,
+            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
+        )
+        !targetFile.exists() || !targetFile.isFile -> PdfRenderResult(
             pageCount = safeFallback,
             bitmap = null,
             errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
@@ -394,14 +399,17 @@ private fun PdfViewerDialog(
     LaunchedEffect(pdfFile, currentPage) {
         isLoading = true
         errorMessage = null
-        val renderResult = loadPdfPageState(
-            targetFile = pdfFile,
-            pageNumber = currentPage,
-            fallbackPageCount = fallbackCount
-        )
-        pageCount = renderResult.pageCount
-        if (currentPage > pageCount) {
-            currentPage = pageCount
+        val renderResult = run {
+            loadPdfPageState(
+                targetFile = pdfFile,
+                pageNumber = currentPage,
+                fallbackPageCount = fallbackCount
+            )
+        }
+        val nextCount = renderResult.pageCount.coerceAtLeast(1)
+        pageCount = nextCount
+        if (currentPage > nextCount) {
+            currentPage = nextCount
         }
         renderedBitmap = renderResult.bitmap
         errorMessage = renderResult.errorMessage
