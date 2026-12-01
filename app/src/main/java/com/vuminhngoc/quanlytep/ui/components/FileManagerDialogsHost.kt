@@ -2423,9 +2423,6 @@ private fun SettingsDialog(
             }
         }
 
-        SettingToggleRow("Dùng bộ nhớ thực trên thiết bị", settings.useRealDeviceStorage) { v ->
-            onUpdateSettings { it.copy(useRealDeviceStorage = v) }
-        }
         SettingToggleRow("Hiển thị tệp ẩn (bắt đầu bằng dấu chấm)", settings.showHidden) { v ->
             onUpdateSettings { it.copy(showHidden = v) }
         }
