@@ -51,6 +51,12 @@ private const val KEY_COMPACT_MODE = "compact_mode"
 private const val KEY_CONFIRM_DELETE = "confirm_delete"
 private const val KEY_USE_REAL_STORAGE = "use_real_device_storage"
 
+private fun fitDisplayText(raw: String, maxChars: Int = 36): String {
+    val clean = raw.replace(Regex("""\s+"""), " ").trim()
+    if (clean.length <= maxChars) return clean
+    return clean.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"
+}
+
 private fun loadPersistedSettings(context: Context?): AppSettings {
     val default = AppSettings()
     val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return default
@@ -351,7 +357,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     uiState = uiState.copy(
                         isAudioPlaying = false,
                         mediaPositionMs = 0L,
-                        toastMessage = error
+                        toastMessage = fitDisplayText(error, 72)
                     )
                 } else {
                     val resolvedDur = if (durMs > 0L) durMs else uiState.mediaDurationMs
@@ -376,7 +382,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         val mediaFile = audioPlayer.resolveAudioFile(rawPath, uiState.currentPath(), target.name)
         if (mediaFile == null || !mediaFile.exists()) {
-            showToast("Không tìm thấy tệp phương tiện trên thiết bị: ${target.name}")
+            showToast("Không tìm thấy tệp: ${fitDisplayText(target.name, 26)}")
             return
         }
 
@@ -409,11 +415,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private fun postProgress(fraction: Float, prefix: String) {
         val clamped = fraction.coerceIn(0f, 1f)
         val percent = (clamped * 100f).toInt()
+        val shortPrefix = fitDisplayText(prefix, 28)
         mainHandler.post {
             uiState = uiState.copy(
                 operationProgress = clamped,
-                operationLabel = "$prefix • $percent%",
-                toastMessage = "$prefix ($percent%)"
+                operationLabel = "$shortPrefix • $percent%",
+                toastMessage = "$shortPrefix ($percent%)"
             )
         }
     }
@@ -463,16 +470,34 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         return "$root/${stack.joinToString("/") { it.name }}"
     }
 
+    private fun stripMockHardwareBadge(meta: StorageMetadata, source: StorageSource): StorageMetadata {
+        val cleanShortTag = if (
+            meta.shortTag.contains("UFS", ignoreCase = true) ||
+            meta.shortTag.contains("eMMC", ignoreCase = true) ||
+            meta.shortTag.contains("NVMe", ignoreCase = true)
+        ) {
+            source.label
+        } else {
+            fitDisplayText(meta.shortTag.ifBlank { source.label }, 24)
+        }
+        return meta.copy(
+            busType = "",
+            shortTag = cleanShortTag
+        )
+    }
+
     fun refreshRealStorageMetadata(targetSource: StorageSource = uiState.source) {
         if (!uiState.settings.useRealDeviceStorage) return
 
-        val baseMeta = uiState.storageMeta[targetSource]
+        val rawBaseMeta = uiState.storageMeta[targetSource]
             ?: SeedDataRepository.defaultMetadataMap(appContext).getValue(targetSource)
+        val baseMeta = stripMockHardwareBadge(rawBaseMeta, targetSource)
 
         if (targetSource !in setOf(StorageSource.DEVICE, StorageSource.SD, StorageSource.OTG)) {
             uiState = uiState.copy(
                 storageMeta = uiState.storageMeta + (
                     targetSource to baseMeta.copy(
+                        busType = "",
                         usedBytes = 0L,
                         totalBytes = 0L
                     )
@@ -485,17 +510,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val dir = File(resolvedPath)
 
         if (!dir.exists() || !dir.isDirectory) {
-            if (targetSource in setOf(StorageSource.SD, StorageSource.OTG)) {
-                uiState = uiState.copy(
-                    storageMeta = uiState.storageMeta + (
-                        targetSource to baseMeta.copy(
-                            path = resolvedPath,
-                            usedBytes = 0L,
-                            totalBytes = 0L
-                        )
-                    )
-                )
-            }
+            val updated = baseMeta.copy(
+                path = resolvedPath,
+                busType = "",
+                usedBytes = 0L,
+                totalBytes = 0L
+            )
+            uiState = uiState.copy(
+                storageMeta = uiState.storageMeta + (targetSource to updated)
+            )
             return
         }
 
@@ -506,19 +529,31 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             if (total > 0L && available in 0L..total) {
                 val updated = baseMeta.copy(
                     path = resolvedPath,
+                    busType = "",
                     usedBytes = total - available,
                     totalBytes = total
                 )
                 uiState = uiState.copy(
                     storageMeta = uiState.storageMeta + (targetSource to updated)
                 )
+            } else {
+                uiState = uiState.copy(
+                    storageMeta = uiState.storageMeta + (
+                        targetSource to baseMeta.copy(path = resolvedPath, busType = "")
+                    )
+                )
             }
         } catch (_: Exception) {
+            uiState = uiState.copy(
+                storageMeta = uiState.storageMeta + (
+                    targetSource to baseMeta.copy(path = resolvedPath, busType = "")
+                )
+            )
         }
     }
 
     fun showToast(msg: String) {
-        uiState = uiState.copy(toastMessage = msg)
+        uiState = uiState.copy(toastMessage = fitDisplayText(msg, 76))
     }
 
     fun clearToast() {
@@ -590,7 +625,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val next = if (uiState.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
         uiState = uiState.copy(
             viewMode = next,
-            toastMessage = if (next == ViewMode.GRID) "Chuyển sang chế độ Lưới." else "Chuyển sang chế độ Danh sách."
+            toastMessage = if (next == ViewMode.GRID) "Chế độ lưới" else "Chế độ danh sách"
         )
     }
 
@@ -652,7 +687,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     private fun scanZipFile(zipFile: File, maxEntries: Int = 1500): ZipScanResult {
         if (!zipFile.exists() || !zipFile.isFile) {
-            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp ZIP trên bộ nhớ.")
+            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp ZIP.")
         }
         val key = archiveCacheKey(zipFile)
         val cachedEntries = archiveEntriesCache[key]
@@ -698,26 +733,26 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             ZipScanResult(
                 entries = result,
                 isEncrypted = hasEncryptedEntry,
-                errorMessage = if (result.isEmpty()) "Tệp nén trống hoặc không phải định dạng ZIP hợp lệ." else null
+                errorMessage = if (result.isEmpty()) "Tệp ZIP trống hoặc không hợp lệ." else null
             )
         } catch (ze: ZipException) {
             ZipScanResult(
                 entries = emptyList(),
                 isEncrypted = false,
-                errorMessage = "Không thể mở cấu trúc ZIP (${ze.message ?: "tệp có thể bị hỏng hoặc không phải định dạng ZIP"})."
+                errorMessage = fitDisplayText("Không đọc được ZIP: ${ze.message ?: "tệp hỏng"}", 68)
             )
         } catch (e: Exception) {
             ZipScanResult(
                 entries = emptyList(),
                 isEncrypted = false,
-                errorMessage = "Lỗi đọc tệp nén: ${e.message ?: e.javaClass.simpleName}"
+                errorMessage = fitDisplayText("Lỗi đọc nén: ${e.message ?: e.javaClass.simpleName}", 68)
             )
         }
     }
 
     private fun scanSevenZFile(sevenZFile: File, password: String = "", maxEntries: Int = 1500): ZipScanResult {
         if (!sevenZFile.exists() || !sevenZFile.isFile) {
-            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp 7Z trên bộ nhớ.")
+            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp 7Z.")
         }
         val key = archiveCacheKey(sevenZFile)
         val cachedEntries = archiveEntriesCache[key]
@@ -766,14 +801,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             ZipScanResult(
                 entries = result,
                 isEncrypted = hasEncryptedEntry,
-                errorMessage = if (result.isEmpty()) "Tệp 7Z trống hoặc không có mục nào." else null
+                errorMessage = if (result.isEmpty()) "Tệp 7Z trống." else null
             )
         } catch (_: PasswordRequiredException) {
             hasEncryptedCacheAndFlag(key, true)
             ZipScanResult(
                 entries = emptyList(),
                 isEncrypted = true,
-                errorMessage = "Tệp 7Z được bảo vệ bằng mật khẩu. Vui lòng nhập mật khẩu để giải nén."
+                errorMessage = "Tệp 7Z có mật khẩu. Nhập mật khẩu để giải nén."
             )
         } catch (e: Exception) {
             val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
@@ -783,13 +818,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 ZipScanResult(
                     entries = emptyList(),
                     isEncrypted = true,
-                    errorMessage = "Tệp 7Z được bảo vệ bằng mật khẩu hoặc mật khẩu chưa đúng."
+                    errorMessage = "Tệp 7Z có mật khẩu hoặc mật khẩu chưa đúng."
                 )
             } else {
                 ZipScanResult(
                     entries = emptyList(),
                     isEncrypted = false,
-                    errorMessage = "Không thể đọc tệp 7Z (${e.message ?: e.javaClass.simpleName})."
+                    errorMessage = fitDisplayText("Lỗi đọc 7Z: ${e.message ?: e.javaClass.simpleName}", 68)
                 )
             }
         }
@@ -1111,7 +1146,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val loadingText = if (!currentText.isNullOrBlank()) {
             currentText
         } else {
-            "Đang đọc nội dung tệp ${item.name}..."
+            "Đang đọc ${fitDisplayText(item.name, 26)}..."
         }
         val loadingNode = item.copy(textContent = loadingText)
         uiState = uiState.copy(docModalTarget = loadingNode)
@@ -1121,7 +1156,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val extracted = runCatching {
                 Azw3Reader.extractReadableText(targetFile)
             }.getOrElse { err ->
-                "Không thể đọc nội dung tệp \"${item.name}\": ${err.message ?: err.javaClass.simpleName}"
+                "Không thể đọc tệp \"${fitDisplayText(item.name, 26)}\": ${err.message ?: err.javaClass.simpleName}"
             }
             mainHandler.post {
                 val activeModal = uiState.docModalTarget
@@ -1181,7 +1216,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 archiveModalTarget = syncedItem.copy(archiveEntries = cached),
                                 archiveRequiresPassword = cachedEncrypted,
                                 archivePassword = "",
-                                archiveErrorMessage = if (cachedEncrypted) "Tệp nén được bảo vệ bằng mật khẩu." else null,
+                                archiveErrorMessage = if (cachedEncrypted) "Tệp nén có mật khẩu." else null,
                                 toastMessage = null
                             )
                             return
@@ -1205,12 +1240,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                                 archiveModalTarget = updatedItem,
                                                 archiveRequiresPassword = scan.isEncrypted,
                                                 archiveErrorMessage = when {
-                                                    scan.isEncrypted -> "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu để giải nén."
-                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
+                                                    scan.isEncrypted -> "Tệp nén có mật khẩu. Nhập mật khẩu để giải nén."
+                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục."
                                                     else -> null
                                                 },
                                                 toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
-                                                    scan.errorMessage ?: "Không đọc được danh sách mục trong tệp nén."
+                                                    scan.errorMessage ?: "Không đọc được danh sách mục."
                                                 } else {
                                                     null
                                                 }
@@ -1227,12 +1262,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                                 archiveModalTarget = updatedItem,
                                                 archiveRequiresPassword = scan.isEncrypted,
                                                 archiveErrorMessage = when {
-                                                    scan.isEncrypted -> "Tệp 7Z có mật khẩu. Vui lòng nhập mật khẩu để giải nén."
-                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách mục trong tệp 7Z."
+                                                    scan.isEncrypted -> "Tệp 7Z có mật khẩu. Nhập mật khẩu để giải nén."
+                                                    scan.entries.isEmpty() -> scan.errorMessage ?: "Không đọc được danh sách 7Z."
                                                     else -> null
                                                 },
                                                 toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
-                                                    scan.errorMessage ?: "Không đọc được danh sách mục trong tệp 7Z."
+                                                    scan.errorMessage ?: "Không đọc được danh sách 7Z."
                                                 } else {
                                                     null
                                                 }
@@ -1248,8 +1283,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                             uiState = uiState.copy(
                                                 archiveModalTarget = updatedItem,
                                                 archiveRequiresPassword = false,
-                                                archiveErrorMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null,
-                                                toastMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục trong tệp nén." else null
+                                                archiveErrorMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục." else null,
+                                                toastMessage = if (realEntries.isEmpty()) "Không đọc được danh sách mục." else null
                                             )
                                         }
                                     }
@@ -1261,8 +1296,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             archiveModalTarget = item.copy(archiveEntries = emptyList()),
                             archiveRequiresPassword = false,
                             archivePassword = "",
-                            archiveErrorMessage = "Không tìm thấy tệp trên đường dẫn thực tế.",
-                            toastMessage = "Không tìm thấy tệp trên đường dẫn thực tế."
+                            archiveErrorMessage = "Không tìm thấy tệp trên bộ nhớ.",
+                            toastMessage = "Không tìm thấy tệp trên bộ nhớ."
                         )
                     }
                 } else if (isRealLocalSource()) {
@@ -1270,7 +1305,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         archiveModalTarget = item.copy(archiveEntries = emptyList()),
                         archiveRequiresPassword = false,
                         archivePassword = "",
-                        archiveErrorMessage = "Định dạng ${getExtension(item.name).uppercase()} chưa hỗ trợ đọc trực tiếp trên bộ nhớ thiết bị."
+                        archiveErrorMessage = "Chưa hỗ trợ đọc trực tiếp .${getExtension(item.name).lowercase()}."
                     )
                 } else {
                     uiState = uiState.copy(
@@ -1330,7 +1365,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     fun stageClipboard(mode: ClipboardMode) {
         val chosen = uiState.visibleSortedItems().filter { it.id in uiState.selectedIds }
         if (chosen.isEmpty()) {
-            showToast("Vui lòng chọn ít nhất một mục.")
+            showToast("Chọn ít nhất một mục.")
             return
         }
         val clip = ClipboardState(
@@ -1346,7 +1381,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             selectedIds = emptySet(),
             longPressTarget = null,
             toastMessage = if (mode == ClipboardMode.MOVE) {
-                "Đã chọn di chuyển ${chosen.size} mục. Mở thư mục đích và nhấn Dán."
+                "Đã chọn di chuyển ${chosen.size} mục. Mở thư mục đích rồi nhấn Dán."
             } else {
                 "Đã sao chép ${chosen.size} mục vào bộ nhớ tạm."
             }
@@ -1366,7 +1401,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun pasteClipboard() {
         val clip = uiState.clipboard ?: run {
-            showToast("Bộ nhớ tạm trống. Hãy chọn mục và nhấn Sao chép hoặc Di chuyển.")
+            showToast("Bộ nhớ tạm trống.")
             return
         }
 
@@ -1376,7 +1411,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 destDir.mkdirs()
             }
             if (!destDir.exists() || !destDir.canWrite()) {
-                showToast("Không có quyền ghi vào thư mục đích (${destDir.absolutePath}).")
+                showToast("Không có quyền ghi thư mục ${fitDisplayText(destDir.name, 20)}.")
                 return
             }
 
@@ -1385,9 +1420,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val originBasePath = buildPathFromParts(clip.fromSource, clip.fromStack)
             val isMove = clip.mode == ClipboardMode.MOVE
             val statusPrefix = if (isMove) {
-                "Đang di chuyển ${clip.items.size} mục"
+                "Di chuyển ${clip.items.size} mục"
             } else {
-                "Đang sao chép ${clip.items.size} mục"
+                "Sao chép ${clip.items.size} mục"
             }
             val targetSource = uiState.source
 
@@ -1512,15 +1547,16 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     publishProgress()
                 }
 
+                val destLabel = fitDisplayText(destDir.name.ifBlank { "thư mục" }, 20)
                 val msg = when {
                     successCount > 0 && failCount == 0 && isMove ->
-                        "Đã di chuyển $successCount mục sang \"${destDir.name}\" (100%)."
+                        "Đã di chuyển $successCount mục sang \"$destLabel\" (100%)."
                     successCount > 0 && failCount == 0 ->
-                        "Đã sao chép $successCount mục sang \"${destDir.name}\" (100%)."
+                        "Đã sao chép $successCount mục sang \"$destLabel\" (100%)."
                     successCount > 0 ->
-                        "Hoàn tất $successCount mục, lỗi $failCount mục (kiểm tra quyền bộ nhớ)."
+                        "Xong $successCount mục, lỗi $failCount mục."
                     else ->
-                        "Không thể ghi tệp vào thư mục đích. Kiểm tra quyền Quản lý tất cả tệp."
+                        "Không ghi được tệp. Kiểm tra quyền bộ nhớ."
                 }
 
                 mainHandler.post {
@@ -1528,7 +1564,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         clipboard = if (isMove && successCount > 0) null else clip,
                         operationProgress = null,
                         operationLabel = null,
-                        toastMessage = msg
+                        toastMessage = fitDisplayText(msg, 76)
                     )
                     refreshRealStorageMetadata(targetSource)
                 }
@@ -1620,7 +1656,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 runCatching { targetDir.mkdirs() }
             }
             if (!targetDir.exists() || !targetDir.isDirectory || !targetDir.canWrite()) {
-                showToast("Không có quyền ghi vào thư mục hiện tại (${targetDir.absolutePath}). Hãy kiểm tra quyền truy cập tệp.")
+                showToast("Không có quyền ghi thư mục hiện tại.")
                 return
             }
 
@@ -1628,6 +1664,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val finalName = uniqueNameAgainstSet(baseDesired, !isTxt, existingNames)
             val outFile = File(targetDir, finalName)
             val targetSource = uiState.source
+            val shortName = fitDisplayText(finalName, 24)
 
             uiState = uiState.copy(createModalKind = null)
 
@@ -1640,22 +1677,22 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             fos.flush()
                         }
                         if (outFile.exists() && outFile.isFile) {
-                            true to "Đã tạo tệp \"$finalName\"."
+                            true to "Đã tạo tệp \"$shortName\"."
                         } else {
-                            false to "Không thể tạo tệp \"$finalName\" trên bộ nhớ."
+                            false to "Không tạo được tệp \"$shortName\"."
                         }
                     } else {
                         val ok = outFile.mkdirs() || (outFile.exists() && outFile.isDirectory)
                         if (ok) {
-                            true to "Đã tạo thư mục \"$finalName\"."
+                            true to "Đã tạo thư mục \"$shortName\"."
                         } else {
-                            false to "Không thể tạo thư mục \"$finalName\" trên bộ nhớ."
+                            false to "Không tạo được thư mục \"$shortName\"."
                         }
                     }
                 }.getOrElse { e ->
                     runCatching { if (outFile.exists()) outFile.delete() }
-                    val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-                    false to "Lỗi tạo mục \"$finalName\": $reason"
+                    val reason = fitDisplayText(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, 36)
+                    false to "Lỗi tạo \"$shortName\": $reason"
                 }
 
                 mainHandler.post {
@@ -1677,6 +1714,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val remoteTarget = if (baseRemote.isBlank()) "/$finalName" else "$baseRemote/$finalName"
             val src = uiState.source
             val showHidden = uiState.settings.showHidden
+            val shortName = fitDisplayText(finalName, 24)
 
             uiState = uiState.copy(createModalKind = null)
 
@@ -1689,18 +1727,18 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 out.write(bytes)
                                 out.flush()
                             }
-                            true to "Đã tạo tệp \"$finalName\" trên ${src.label}."
+                            true to "Đã tạo tệp \"$shortName\" trên ${src.label}."
                         } else {
                             val ok = session.createDirectory(remoteTarget)
                             if (ok) {
-                                true to "Đã tạo thư mục \"$finalName\" trên ${src.label}."
+                                true to "Đã tạo thư mục \"$shortName\" trên ${src.label}."
                             } else {
-                                false to "Không thể tạo thư mục \"$finalName\" trên ${src.label}."
+                                false to "Không tạo được thư mục \"$shortName\"."
                             }
                         }
                     }
                 }.getOrElse { e ->
-                    false to "Lỗi tạo mục trên ${src.label}: ${e.message ?: e.javaClass.simpleName}"
+                    false to fitDisplayText("Lỗi tạo trên ${src.label}: ${e.message ?: e.javaClass.simpleName}", 68)
                 }
 
                 mainHandler.post {
@@ -1726,6 +1764,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         val currentList = uiState.currentRawItems().toMutableList()
         val finalName = deduplicateName(baseDesired, !isTxt, currentList)
+        val shortName = fitDisplayText(finalName, 24)
 
         val newNode = if (isTxt) {
             FileNode(
@@ -1743,7 +1782,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(
             trees = nextTrees,
             createModalKind = null,
-            toastMessage = if (isTxt) "Đã tạo tệp \"$finalName\"." else "Đã tạo thư mục \"$finalName\"."
+            toastMessage = if (isTxt) "Đã tạo tệp \"$shortName\"." else "Đã tạo thư mục \"$shortName\"."
         )
     }
 
@@ -1790,11 +1829,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 val parentDir = oldFile.parentFile ?: File(uiState.currentPath())
                 val newFile = File(parentDir, trimmed)
                 if (newFile.exists()) {
-                    showToast("Đã tồn tại tệp hoặc thư mục tên \"$trimmed\".")
+                    showToast("Đã tồn tại tên \"${fitDisplayText(trimmed, 24)}\".")
                     return
                 }
                 if (!oldFile.renameTo(newFile)) {
-                    showToast("Không thể đổi tên tệp trên bộ nhớ thiết bị.")
+                    showToast("Không thể đổi tên tệp.")
                     return
                 }
             }
@@ -1909,7 +1948,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 runCatching { parentDir.mkdirs() }
             }
             if (parentDir == null || !parentDir.exists() || !parentDir.canWrite() || (targetFile.exists() && !targetFile.canWrite())) {
-                showToast("Không có quyền ghi tệp \"${targetItem.name}\". Kiểm tra quyền bộ nhớ.")
+                showToast("Không có quyền ghi tệp \"${fitDisplayText(targetItem.name, 22)}\".")
                 return
             }
 
@@ -1927,11 +1966,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val updatedItem = currentList.find { it.id == itemId }
             val targetSource = uiState.source
             val targetStack = uiState.folderStack
+            val shortName = fitDisplayText(targetItem.name, 24)
 
             uiState = uiState.copy(
                 trees = nextTrees,
                 docModalTarget = updatedItem,
-                toastMessage = "Đang lưu \"${targetItem.name}\"..."
+                toastMessage = "Đang lưu \"$shortName\"..."
             )
 
             Thread {
@@ -1941,12 +1981,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         out.flush()
                     }
                     if (targetFile.exists() && targetFile.isFile) {
-                        true to "Đã lưu \"${targetItem.name}\"."
+                        true to "Đã lưu \"$shortName\"."
                     } else {
-                        false to "Không thể ghi tệp \"${targetItem.name}\" xuống bộ nhớ."
+                        false to "Không ghi được \"$shortName\"."
                     }
                 }.getOrElse { err ->
-                    false to "Lỗi lưu tệp \"${targetItem.name}\": ${err.message ?: err.javaClass.simpleName}"
+                    false to fitDisplayText("Lỗi lưu \"$shortName\": ${err.message ?: err.javaClass.simpleName}", 68)
                 }
 
                 mainHandler.post {
@@ -2002,6 +2042,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val remotePath = targetItem.realFilePath?.takeIf { it.isNotBlank() }
                 ?: if (baseRemote.isBlank()) "/${targetItem.name}" else "$baseRemote/${targetItem.name}"
             val src = uiState.source
+            val shortName = fitDisplayText(targetItem.name, 24)
 
             val currentList = uiState.currentRawItems().map { item ->
                 if (item.id == itemId) {
@@ -2018,7 +2059,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             uiState = uiState.copy(
                 trees = nextTrees,
                 docModalTarget = updatedItem,
-                toastMessage = "Đang lưu \"${targetItem.name}\" lên ${src.label}..."
+                toastMessage = "Đang lưu \"$shortName\"..."
             )
 
             Thread {
@@ -2029,9 +2070,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             out.flush()
                         }
                     }
-                    true to "Đã lưu \"${targetItem.name}\" trên ${src.label}."
+                    true to "Đã lưu \"$shortName\" (${src.label})."
                 }.getOrElse { err ->
-                    false to "Lỗi lưu tệp trên ${src.label}: ${err.message ?: err.javaClass.simpleName}"
+                    false to fitDisplayText("Lỗi lưu: ${err.message ?: err.javaClass.simpleName}", 68)
                 }
 
                 mainHandler.post {
@@ -2055,10 +2096,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
         val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, currentList)
         val updatedItem = currentList.find { it.id == itemId }
+        val shortName = fitDisplayText(updatedItem?.name ?: "tài liệu", 24)
         uiState = uiState.copy(
             trees = nextTrees,
             docModalTarget = updatedItem,
-            toastMessage = "Đã lưu \"${updatedItem?.name ?: "tài liệu"}\"."
+            toastMessage = "Đã lưu \"$shortName\"."
         )
     }
 
@@ -2086,14 +2128,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         if (!extractAll && effectiveEntries.isEmpty()) {
-            showToast("Vui lòng chọn ít nhất một mục để giải nén.")
+            showToast("Chọn ít nhất một mục để giải nén.")
             return
         }
 
         if (isRealLocalSource()) {
             val archiveFile = resolveArchiveFile(archive)
             if (archiveFile == null || !archiveFile.exists()) {
-                showToast("Không tìm thấy tệp nén trên thiết bị.")
+                showToast("Không tìm thấy tệp nén.")
                 return
             }
             val isZip = archive.name.endsWith(".zip", ignoreCase = true)
@@ -2101,7 +2143,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val isGzipTar = isTarGzipName(archive.name)
             val isTar = isGzipTar || archive.name.endsWith(".tar", ignoreCase = true)
             if (!isZip && !isSevenZ && !isTar) {
-                showToast("Hiện hỗ trợ giải nén thật cho .zip, .7z, .tar, .tar.gz và .tgz trên bộ nhớ thiết bị.")
+                showToast("Hỗ trợ giải nén .zip, .7z, .tar, .tar.gz, .tgz.")
                 return
             }
 
@@ -2115,8 +2157,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     uiState = uiState.copy(
                         archiveModalTarget = archive.copy(archiveEntries = currentEntries),
                         archiveRequiresPassword = true,
-                        archiveErrorMessage = "Tệp nén có mật khẩu. Vui lòng nhập mật khẩu trước khi giải nén.",
-                        toastMessage = "Vui lòng nhập mật khẩu tệp nén."
+                        archiveErrorMessage = "Tệp nén có mật khẩu. Nhập mật khẩu để giải nén.",
+                        toastMessage = "Nhập mật khẩu tệp nén."
                     )
                     return
                 }
@@ -2130,8 +2172,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     uiState = uiState.copy(
                         archiveModalTarget = archive.copy(archiveEntries = currentEntries),
                         archiveRequiresPassword = true,
-                        archiveErrorMessage = "Tệp 7Z có mật khẩu. Vui lòng nhập mật khẩu trước khi giải nén.",
-                        toastMessage = "Vui lòng nhập mật khẩu tệp 7Z."
+                        archiveErrorMessage = "Tệp 7Z có mật khẩu. Nhập mật khẩu để giải nén.",
+                        toastMessage = "Nhập mật khẩu tệp 7Z."
                     )
                     return
                 }
@@ -2157,7 +2199,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
 
             if (!baseDir.exists() || !baseDir.canWrite()) {
-                showToast("Không có quyền ghi vào thư mục đích (${baseDir.absolutePath}).")
+                showToast("Không có quyền ghi vào thư mục đích.")
                 return
             }
 
@@ -2167,7 +2209,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 effectiveEntries.map { it.name.replace('\\', '/').trim('/') }.toSet()
             }
 
-            val statusPrefix = "Đang giải nén \"${archive.name}\""
+            val statusPrefix = "Giải nén ${fitDisplayText(archive.name, 22)}"
             val targetSource = uiState.source
             uiState = uiState.copy(
                 archiveModalTarget = null,
@@ -2284,25 +2326,25 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         "invalid aes" in msgLower
                     ) {
                         wrongPassword = true
-                        errorReason = "Mật khẩu giải nén không chính xác. Vui lòng thử lại."
+                        errorReason = "Mật khẩu giải nén không đúng."
                     } else {
-                        errorReason = "Lỗi giải nén ZIP: ${ze.message ?: "Tệp bị hỏng hoặc không hỗ trợ"}"
+                        errorReason = fitDisplayText("Lỗi ZIP: ${ze.message ?: "tệp hỏng"}", 68)
                     }
                     false
                 } catch (_: PasswordRequiredException) {
                     wrongPassword = true
-                    errorReason = "Mật khẩu giải nén 7Z không chính xác hoặc còn thiếu. Vui lòng thử lại."
+                    errorReason = "Mật khẩu 7Z không đúng hoặc còn thiếu."
                     false
                 } catch (se: SecurityException) {
-                    errorReason = "Bị từ chối quyền ghi bộ nhớ (${se.message ?: "SecurityException"})."
+                    errorReason = "Bị từ chối quyền ghi bộ nhớ."
                     false
                 } catch (e: Exception) {
                     val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
                     if (isSevenZ && ("password" in msgLower || "encrypted" in msgLower || "aes" in msgLower)) {
                         wrongPassword = true
-                        errorReason = "Mật khẩu giải nén 7Z không chính xác. Vui lòng thử lại."
+                        errorReason = "Mật khẩu 7Z không đúng."
                     } else {
-                        errorReason = "Lỗi giải nén: ${e.message ?: e.javaClass.simpleName}"
+                        errorReason = fitDisplayText("Lỗi giải nén: ${e.message ?: e.javaClass.simpleName}", 68)
                     }
                     false
                 }
@@ -2311,11 +2353,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     runCatching { if (baseDir.exists()) baseDir.deleteRecursively() }
                 }
 
+                val shortSub = fitDisplayText(finalSubName, 20)
                 val resultMsg = when {
-                    ok && intoSubfolder -> "Đã giải nén $extractedCount mục vào thư mục con \"$finalSubName\" (100%)."
-                    ok -> "Đã giải nén $extractedCount mục vào thư mục hiện tại (100%)."
+                    ok && intoSubfolder -> "Đã giải nén $extractedCount mục vào \"$shortSub\" (100%)."
+                    ok -> "Đã giải nén $extractedCount mục (100%)."
                     errorReason != null -> errorReason
-                    else -> "Không có mục nào được trích xuất (tệp trống hoặc sai cấu trúc lưu trữ)."
+                    else -> "Không có mục nào được trích xuất."
                 }
 
                 mainHandler.post {
@@ -2330,7 +2373,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             archiveErrorMessage = resultMsg,
                             operationProgress = null,
                             operationLabel = null,
-                            toastMessage = resultMsg
+                            toastMessage = fitDisplayText(resultMsg, 76)
                         )
                     } else {
                         uiState = uiState.copy(
@@ -2339,7 +2382,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             archiveErrorMessage = null,
                             operationProgress = null,
                             operationLabel = null,
-                            toastMessage = resultMsg
+                            toastMessage = fitDisplayText(resultMsg, 76)
                         )
                         if (ok) {
                             refreshRealStorageMetadata(targetSource)
@@ -2386,7 +2429,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             toastMessage = if (intoSubfolder) {
                 "Đã giải nén ${extractedNodes.size} mục vào thư mục con (100%)."
             } else {
-                "Đã giải nén ${extractedNodes.size} mục vào thư mục hiện tại (100%)."
+                "Đã giải nén ${extractedNodes.size} mục (100%)."
             }
         )
     }
@@ -2565,14 +2608,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             .ifBlank { "luu_tru_${uiState.source.id}" }
 
         if (!ext.equals("zip", ignoreCase = true) && (isRealLocalSource() || uiState.source.isNetwork)) {
-            showToast("Định dạng .$ext chưa hỗ trợ nén trực tiếp, hãy chọn .zip.")
+            showToast("Định dạng .$ext chưa hỗ trợ, hãy chọn .zip.")
             return
         }
 
         if (isRealLocalSource()) {
             val targetDir = File(uiState.currentPath())
             if (!targetDir.exists() || !targetDir.canWrite()) {
-                showToast("Không thể ghi tệp nén vào thư mục hiện tại.")
+                showToast("Không thể ghi tệp nén vào thư mục.")
                 return
             }
             val existingNames = (targetDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
@@ -2584,7 +2627,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
             val outFile = File(targetDir, finalFileName)
             val basePath = uiState.currentPath()
-            val statusPrefix = "Đang nén \"$finalFileName\""
+            val shortZipName = fitDisplayText(finalFileName, 22)
+            val statusPrefix = "Nén $shortZipName"
             val targetSource = uiState.source
 
             uiState = uiState.copy(
@@ -2631,18 +2675,18 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                 val msg = if (created) {
                     if (password.isNotEmpty()) {
-                        "Đã nén có mật khẩu thành \"$finalFileName\" (100%)."
+                        "Đã nén có mật khẩu \"$shortZipName\" (100%)."
                     } else {
-                        "Đã nén thành \"$finalFileName\" (100%)."
+                        "Đã nén \"$shortZipName\" (100%)."
                     }
                 } else {
-                    "Nén thất bại. Kiểm tra quyền bộ nhớ hoặc dung lượng trống."
+                    "Nén thất bại. Kiểm tra quyền và dung lượng."
                 }
                 mainHandler.post {
                     uiState = uiState.copy(
                         operationProgress = null,
                         operationLabel = null,
-                        toastMessage = msg
+                        toastMessage = fitDisplayText(msg, 76)
                     )
                     if (created) {
                         refreshRealStorageMetadata(targetSource)
@@ -2658,7 +2702,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val finalFileName = uniqueNameAgainstSet("$cleanBase.$ext", false, usedLower)
             val baseRemote = uiState.currentPath().trimEnd('/')
             val remoteZipTarget = if (baseRemote.isBlank()) "/$finalFileName" else "$baseRemote/$finalFileName"
-            val statusPrefix = "Đang nén \"$finalFileName\""
+            val shortZipName = fitDisplayText(finalFileName, 22)
+            val statusPrefix = "Nén $shortZipName"
             val targetSource = uiState.source
             val showHidden = uiState.settings.showHidden
             val cacheRoot = File(appContext?.cacheDir ?: File(System.getProperty("java.io.tmpdir", "/tmp")), "remote_compress_${System.currentTimeMillis()}")
@@ -2828,19 +2873,19 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                 val msg = if (created) {
                     if (password.isNotEmpty()) {
-                        "Đã nén có mật khẩu thành \"$finalFileName\" (100%)."
+                        "Đã nén có mật khẩu \"$shortZipName\" (100%)."
                     } else {
-                        "Đã nén thành \"$finalFileName\" (100%)."
+                        "Đã nén \"$shortZipName\" (100%)."
                     }
                 } else {
-                    "Nén trên ${targetSource.label} thất bại. Kiểm tra kết nối hoặc quyền ghi máy chủ."
+                    "Nén trên ${targetSource.label} thất bại."
                 }
 
                 mainHandler.post {
                     uiState = uiState.copy(
                         operationProgress = null,
                         operationLabel = null,
-                        toastMessage = msg
+                        toastMessage = fitDisplayText(msg, 76)
                     )
                 }
             }.start()
@@ -2848,6 +2893,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         val fileName = deduplicateName("$cleanBase.$ext", false, cur)
+        val shortZipName = fitDisplayText(fileName, 22)
         val archiveNode = FileNode(
             name = fileName,
             isFolder = false,
@@ -2864,14 +2910,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             selectMode = false,
             operationProgress = null,
             operationLabel = null,
-            toastMessage = "Đã nén thành \"$fileName\" (100%)."
+            toastMessage = "Đã nén \"$shortZipName\" (100%)."
         )
     }
 
     fun requestDeleteSelected() {
         val ids = uiState.selectedIds.toList()
         if (ids.isEmpty()) {
-            showToast("Vui lòng chọn mục cần xóa.")
+            showToast("Chọn mục cần xóa.")
             return
         }
         uiState = uiState.copy(longPressTarget = null)
@@ -2911,8 +2957,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, kept)
         val msg = when {
             failedCount == 0 -> "Đã xóa ${ids.size} mục."
-            failedCount < ids.size -> "Đã xóa một phần (${ids.size - failedCount}/${ids.size} mục); kiểm tra quyền bộ nhớ."
-            else -> "Không thể xóa tệp trên thiết bị. Hãy cấp quyền Quản lý tất cả tệp."
+            failedCount < ids.size -> "Đã xóa ${ids.size - failedCount}/${ids.size} mục."
+            else -> "Không xóa được tệp. Kiểm tra quyền bộ nhớ."
         }
 
         uiState = uiState.copy(
@@ -2964,7 +3010,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     if (uiState.source == source) {
                         uiState = uiState.copy(
-                            toastMessage = "Lỗi tải thư mục từ xa: ${err.message ?: err.javaClass.simpleName}"
+                            toastMessage = fitDisplayText("Lỗi tải thư mục: ${err.message ?: err.javaClass.simpleName}", 68)
                         )
                     }
                 }
@@ -2989,6 +3035,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val finalUser = user.trim().ifBlank { "admin" }
         val rawUserInput = user.trim()
 
+        val shortHost = fitDisplayText(finalHost, 18)
         val updatedMeta = base.copy(
             host = finalHost,
             path = finalPath,
@@ -2996,7 +3043,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             mode = mode,
             user = finalUser,
             encoding = encoding,
-            shortTag = "${source.label} • $finalHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}"
+            busType = "",
+            shortTag = fitDisplayText(
+                "${source.label} • $shortHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}",
+                28
+            )
         )
         val newProfile = NetworkProfile(
             name = "${source.label}_$finalHost",
@@ -3016,7 +3067,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             networkPasswords = uiState.networkPasswords + (source to password),
             connectedSources = uiState.connectedSources - source,
             networkModalSource = null,
-            toastMessage = "Đang kết nối ${source.label} ($finalHost:$finalPort)..."
+            toastMessage = fitDisplayText("Đang kết nối ${source.label} ($shortHost:$finalPort)...", 72)
         )
         setSource(source, recordHistory = true)
 
@@ -3037,7 +3088,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     uiState = uiState.copy(
                         connectedSources = uiState.connectedSources - source,
-                        toastMessage = "Vui lòng nhập mật khẩu cho tài khoản \"$rawUserInput\"."
+                        toastMessage = fitDisplayText("Nhập mật khẩu cho \"$rawUserInput\".", 68)
                     )
                 }
                 return@Thread
@@ -3058,7 +3109,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     uiState = uiState.copy(
                         connectedSources = uiState.connectedSources - source,
-                        toastMessage = status.second
+                        toastMessage = fitDisplayText(status.second, 72)
                     )
                 }
                 return@Thread
@@ -3073,7 +3124,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 mainHandler.post {
                     uiState = uiState.copy(
                         connectedSources = uiState.connectedSources - source,
-                        toastMessage = "Kết nối được nhưng không liệt kê được thư mục: ${err.message ?: err.javaClass.simpleName}"
+                        toastMessage = fitDisplayText("Lỗi liệt kê: ${err.message ?: err.javaClass.simpleName}", 68)
                     )
                 }
                 return@Thread
@@ -3085,7 +3136,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 uiState = uiState.copy(
                     connectedSources = uiState.connectedSources + source,
                     trees = uiState.trees + (source to remoteNodes),
-                    toastMessage = "${status.second} (${remoteNodes.size} mục)"
+                    toastMessage = fitDisplayText("${status.second} (${remoteNodes.size} mục)", 72)
                 )
             }
         }.start()
@@ -3117,7 +3168,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             source = keptSource,
             storageMeta = SeedDataRepository.defaultMetadataMap(appContext),
             settings = keptSettings,
-            toastMessage = "Đã khôi phục dữ liệu mẫu cho cả 6 nguồn lưu trữ."
+            toastMessage = "Đã khôi phục dữ liệu mẫu."
         )
     }
 
