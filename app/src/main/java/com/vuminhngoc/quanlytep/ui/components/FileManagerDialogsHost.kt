@@ -6,10 +6,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.BorderStroke
@@ -17,7 +15,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -25,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,8 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -63,12 +56,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
-
-private data class PdfRenderResult(
-    val pageCount: Int,
-    val bitmap: Bitmap?,
-    val errorMessage: String?
-)
 
 @Composable
 fun FileManagerDialogsHost(
@@ -143,31 +130,12 @@ fun FileManagerDialogsHost(
     }
 
     state.docModalTarget?.let { target ->
-        val ext = getExtension(target.name).ifBlank { "txt" }
-        if (ext in PDF_EXTS) {
-            val currentPath = state.currentPath()
-            val resolvedPdfFile = remember(target, currentPath) {
-                resolvePdfFileNode(target, currentPath)
-            }
-            val parsedPageCount = remember(target.notes, target.textContent) {
-                extractPageCountHint(target.notes) ?: extractPageCountHint(target.textContent) ?: 1
-            }
-            PdfViewerDialog(
-                fileName = target.name,
-                fileSizeText = target.size,
-                pdfFile = resolvedPdfFile,
-                initialPage = 1,
-                totalPagesFallback = parsedPageCount,
-                onDismiss = { viewModel.closeDocModal() }
-            )
-        } else {
-            DocumentViewerDialog(
-                item = target,
-                onSaveText = { newText -> viewModel.saveDocText(target.id, newText) },
-                onToast = { viewModel.showToast(it) },
-                onDismiss = { viewModel.closeDocModal() }
-            )
-        }
+        DocumentViewerDialog(
+            item = target,
+            onSaveText = { newText -> viewModel.saveDocText(target.id, newText) },
+            onToast = { viewModel.showToast(it) },
+            onDismiss = { viewModel.closeDocModal() }
+        )
     }
 
     state.archiveModalTarget?.let { target ->
@@ -268,284 +236,6 @@ fun FileManagerDialogsHost(
             onRestoreDemoData = { viewModel.restoreDemoData() },
             onDismiss = { viewModel.setShowSettings(false) }
         )
-    }
-}
-
-private fun resolvePdfFileNode(node: FileNode, currentPath: String): File? {
-    val candidates = mutableListOf<File>()
-    node.realFilePath?.takeIf { it.isNotBlank() }?.let { raw ->
-        candidates.add(File(raw))
-        if (raw.startsWith("/sdcard/")) {
-            candidates.add(File(raw.replaceFirst("/sdcard/", "/storage/emulated/0/")))
-        } else if (raw.startsWith("/storage/emulated/0/")) {
-            candidates.add(File(raw.replaceFirst("/storage/emulated/0/", "/sdcard/")))
-        }
-    }
-    if (currentPath.isNotBlank()) {
-        candidates.add(File(currentPath, node.name))
-    }
-    return candidates.firstOrNull { it.exists() && it.isFile }
-}
-
-private fun extractPageCountHint(raw: String?): Int? {
-    if (raw.isNullOrBlank()) return null
-    val match = Regex("""(\d+)\s*trang""", RegexOption.IGNORE_CASE).find(raw)
-    return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1)
-}
-
-private fun renderPdfPage(
-    targetFile: File,
-    pageNumber: Int,
-    fallbackPageCount: Int
-): PdfRenderResult {
-    var pfd: ParcelFileDescriptor? = null
-    var renderer: PdfRenderer? = null
-    return try {
-        pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        renderer = PdfRenderer(pfd)
-        val count = renderer.pageCount.coerceAtLeast(1)
-        val safePageIndex = (pageNumber - 1).coerceIn(0, count - 1)
-        renderer.openPage(safePageIndex).use { page ->
-            val width = (page.width * 1.5f).toInt().coerceAtLeast(1)
-            val height = (page.height * 1.5f).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(android.graphics.Color.WHITE)
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            PdfRenderResult(
-                pageCount = count,
-                bitmap = bitmap,
-                errorMessage = null
-            )
-        }
-    } catch (e: Exception) {
-        PdfRenderResult(
-            pageCount = fallbackPageCount.coerceAtLeast(1),
-            bitmap = null,
-            errorMessage = e.localizedMessage ?: "Không thể đọc nội dung tệp PDF."
-        )
-    } finally {
-        runCatching { renderer?.close() }
-        runCatching { pfd?.close() }
-    }
-}
-
-private suspend fun loadPdfPageState(
-    targetFile: File?,
-    pageNumber: Int,
-    fallbackPageCount: Int
-): PdfRenderResult {
-    val safeFallback = fallbackPageCount.coerceAtLeast(1)
-    return when {
-        targetFile == null -> PdfRenderResult(
-            pageCount = safeFallback,
-            bitmap = null,
-            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
-        )
-        !targetFile.exists() || !targetFile.isFile -> PdfRenderResult(
-            pageCount = safeFallback,
-            bitmap = null,
-            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
-        )
-        else -> withContext(Dispatchers.IO) {
-            renderPdfPage(
-                targetFile = targetFile,
-                pageNumber = pageNumber,
-                fallbackPageCount = safeFallback
-            )
-        }
-    }
-}
-
-@Composable
-private fun PdfViewerDialog(
-    fileName: String,
-    fileSizeText: String,
-    pdfFile: File?,
-    initialPage: Int = 1,
-    totalPagesFallback: Int = 1,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalExtendedColors.current
-    val fallbackCount = totalPagesFallback.coerceAtLeast(1)
-
-    var currentPage by remember(fileName, initialPage) {
-        mutableIntStateOf(initialPage.coerceAtLeast(1))
-    }
-    var pageCount by remember(fileName, pdfFile, fallbackCount) {
-        mutableIntStateOf(fallbackCount)
-    }
-    var renderedBitmap by remember(fileName, pdfFile) {
-        mutableStateOf<Bitmap?>(null)
-    }
-    var errorMessage by remember(fileName, pdfFile) {
-        mutableStateOf<String?>(null)
-    }
-    var isLoading by remember(fileName, pdfFile) {
-        mutableStateOf(true)
-    }
-    var scale by remember(fileName, currentPage) { mutableFloatStateOf(1f) }
-    var offsetX by remember(fileName, currentPage) { mutableFloatStateOf(0f) }
-    var offsetY by remember(fileName, currentPage) { mutableFloatStateOf(0f) }
-
-    DisposableEffect(renderedBitmap) {
-        val currentBmp = renderedBitmap
-        onDispose {
-            if (currentBmp != null && !currentBmp.isRecycled) {
-                runCatching { currentBmp.recycle() }
-            }
-        }
-    }
-
-    LaunchedEffect(pdfFile, currentPage) {
-        isLoading = true
-        errorMessage = null
-        val renderResult = run {
-            loadPdfPageState(
-                targetFile = pdfFile,
-                pageNumber = currentPage,
-                fallbackPageCount = fallbackCount
-            )
-        }
-        val nextCount = renderResult.pageCount.coerceAtLeast(1)
-        pageCount = nextCount
-        if (currentPage > nextCount) {
-            currentPage = nextCount
-        }
-        renderedBitmap = renderResult.bitmap
-        errorMessage = renderResult.errorMessage
-        isLoading = false
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.9f),
-            shape = RoundedCornerShape(20.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.borderStrong)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = fileName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (fileSizeText.isNotBlank()) {
-                                "$fileSizeText • Trang $currentPage / $pageCount"
-                            } else {
-                                "Trang $currentPage / $pageCount"
-                            },
-                            fontSize = 12.sp,
-                            color = colors.textSecondary
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Đóng", tint = colors.text)
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(Color(0xFF14161A), RoundedCornerShape(14.dp))
-                        .pointerInput(currentPage) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                                scale = nextScale
-                                if (nextScale > 1f) {
-                                    offsetX += pan.x
-                                    offsetY += pan.y
-                                } else {
-                                    offsetX = 0f
-                                    offsetY = 0f
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val activeBitmap = renderedBitmap
-                    when {
-                        isLoading -> CircularProgressIndicator()
-                        activeBitmap != null && !activeBitmap.isRecycled -> {
-                            Image(
-                                bitmap = activeBitmap.asImageBitmap(),
-                                contentDescription = "$fileName - Trang $currentPage",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(8.dp)
-                                    .graphicsLayer(
-                                        scaleX = scale,
-                                        scaleY = scale,
-                                        translationX = offsetX,
-                                        translationY = offsetY
-                                    )
-                            )
-                        }
-                        else -> {
-                            Text(
-                                text = errorMessage ?: "Không thể hiển thị tệp PDF.",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    OutlinedButton(
-                        onClick = { if (currentPage > 1) currentPage-- },
-                        enabled = currentPage > 1
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Trước")
-                    }
-
-                    Text(
-                        text = "$currentPage / $pageCount",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.text
-                    )
-
-                    OutlinedButton(
-                        onClick = { if (currentPage < pageCount) currentPage++ },
-                        enabled = currentPage < pageCount
-                    ) {
-                        Text("Sau")
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
     }
 }
 
