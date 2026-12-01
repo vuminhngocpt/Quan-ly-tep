@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.vuminhngoc.quanlytep.data.AudioPlayerController
+import com.vuminhngoc.quanlytep.data.AxmlDecoder
 import com.vuminhngoc.quanlytep.data.Azw3Reader
 import com.vuminhngoc.quanlytep.data.FileDetailReader
 import com.vuminhngoc.quanlytep.data.FtpRemoteSession
@@ -1122,7 +1123,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private fun readLocalTextUtf8(file: File): String? {
         if (!file.exists() || !file.isFile) return null
         return runCatching {
-            BufferedInputStream(FileInputStream(file), 65536).use { input ->
+            val rawBytes = BufferedInputStream(FileInputStream(file), 65536).use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(65536)
                 while (true) {
@@ -1130,7 +1131,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (n <= 0) break
                     out.write(buf, 0, n)
                 }
-                String(out.toByteArray(), StandardCharsets.UTF_8)
+                out.toByteArray()
+            }
+            if (AxmlDecoder.isBinaryAxml(rawBytes)) {
+                AxmlDecoder.decodeToXml(rawBytes)
+                    ?: "Không thể giải mã cấu trúc AXML nhị phân của tệp này."
+            } else {
+                String(rawBytes, StandardCharsets.UTF_8)
             }
         }.getOrNull()
     }
