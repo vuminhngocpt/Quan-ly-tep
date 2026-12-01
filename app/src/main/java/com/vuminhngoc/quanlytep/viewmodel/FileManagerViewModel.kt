@@ -24,6 +24,7 @@ import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
 import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
+import net.lingala.zip4j.progress.ProgressMonitor
 import org.apache.commons.compress.PasswordRequiredException
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
@@ -37,6 +38,8 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 private const val PREFS_NAME = "quan_ly_tep_settings_prefs"
 private const val KEY_THEME_MODE = "theme_mode"
@@ -2196,6 +2199,156 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(showCompressModal = false)
     }
 
+    private fun collectLocalZipEntries(root: File, baseFolder: File): List<Pair<File, String>> {
+        if (!root.exists()) return emptyList()
+        if (root.isFile) {
+            return listOf(root to root.name)
+        }
+        val result = mutableListOf<Pair<File, String>>()
+        val rootRel = baseFolder.name.ifBlank { "thu_muc" }
+        fun walk(cur: File, rel: String) {
+            val children = cur.listFiles().orEmpty()
+            if (children.isEmpty()) {
+                result.add(cur to "$rel/")
+                return
+            }
+            for (child in children) {
+                val nextRel = "$rel/${child.name}"
+                if (child.isDirectory) {
+                    walk(child, nextRel)
+                } else if (child.isFile) {
+                    result.add(child to nextRel)
+                }
+            }
+        }
+        walk(root, rootRel)
+        return result
+    }
+
+    private fun compressLocalSourcesToZip(
+        sourceFiles: List<File>,
+        outZipFile: File,
+        password: String,
+        onRangeProgress: (Float) -> Unit
+    ): Boolean {
+        val allEntries = sourceFiles.flatMap { collectLocalZipEntries(it, it) }
+        if (allEntries.isEmpty()) return false
+
+        val totalBytes = allEntries.sumOf { (f, _) -> if (f.isFile) f.length().coerceAtLeast(0L) else 0L }
+        val totalEntries = allEntries.size.coerceAtLeast(1)
+        var doneBytes = 0L
+        var doneEntries = 0
+        var lastInnerPct = -1
+
+        fun reportInner(ratio: Float, force: Boolean = false) {
+            val clamped = ratio.coerceIn(0f, 1f)
+            val pct = (clamped * 100f).toInt()
+            if (force || pct != lastInnerPct) {
+                lastInnerPct = pct
+                onRangeProgress(clamped)
+            }
+        }
+
+        reportInner(0f, force = true)
+
+        if (password.isEmpty()) {
+            val buf = ByteArray(65536)
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(outZipFile), 65536)).use { zos ->
+                for ((srcFile, entryName) in allEntries) {
+                    if (srcFile.isDirectory) {
+                        val dirName = if (entryName.endsWith("/")) entryName else "$entryName/"
+                        zos.putNextEntry(ZipEntry(dirName))
+                        zos.closeEntry()
+                        doneEntries++
+                        val ratio = if (totalBytes > 0L) {
+                            doneBytes.toFloat() / totalBytes.toFloat()
+                        } else {
+                            doneEntries.toFloat() / totalEntries.toFloat()
+                        }
+                        reportInner(ratio)
+                    } else {
+                        zos.putNextEntry(ZipEntry(entryName))
+                        BufferedInputStream(FileInputStream(srcFile), 65536).use { bis ->
+                            while (true) {
+                                val n = bis.read(buf)
+                                if (n <= 0) break
+                                zos.write(buf, 0, n)
+                                doneBytes += n
+                                val ratio = if (totalBytes > 0L) {
+                                    doneBytes.toFloat() / totalBytes.toFloat()
+                                } else {
+                                    doneEntries.toFloat() / totalEntries.toFloat()
+                                }
+                                reportInner(ratio)
+                            }
+                        }
+                        zos.closeEntry()
+                        doneEntries++
+                    }
+                }
+            }
+        } else {
+            val encParams = ZipParameters().apply {
+                compressionMethod = CompressionMethod.DEFLATE
+                compressionLevel = CompressionLevel.NORMAL
+                isEncryptFiles = true
+                encryptionMethod = EncryptionMethod.AES
+                aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+            }
+            val zf = Zip4jFile(outZipFile, password.toCharArray()).apply {
+                isRunInThread = true
+            }
+            val monitor = zf.progressMonitor
+
+            sourceFiles.forEachIndexed { idx, srcFile ->
+                val itemEntries = collectLocalZipEntries(srcFile, srcFile)
+                val itemBytes = itemEntries.sumOf { (f, _) -> if (f.isFile) f.length().coerceAtLeast(0L) else 0L }
+                val baseRatio = if (totalBytes > 0L) {
+                    doneBytes.toFloat() / totalBytes.toFloat()
+                } else {
+                    idx.toFloat() / sourceFiles.size.coerceAtLeast(1).toFloat()
+                }
+                val spanRatio = if (totalBytes > 0L) {
+                    itemBytes.toFloat() / totalBytes.toFloat()
+                } else {
+                    1f / sourceFiles.size.coerceAtLeast(1).toFloat()
+                }
+
+                if (srcFile.isDirectory) {
+                    zf.addFolder(srcFile, encParams)
+                } else {
+                    zf.addFile(srcFile, encParams)
+                }
+
+                while (monitor.state == ProgressMonitor.State.BUSY) {
+                    val innerPct = (monitor.percentDone.coerceIn(0, 100)) / 100f
+                    reportInner(baseRatio + spanRatio * innerPct)
+                    try {
+                        Thread.sleep(120L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+
+                if (monitor.result == ProgressMonitor.Result.ERROR) {
+                    throw monitor.exception ?: RuntimeException("Lỗi nén ZIP có mật khẩu.")
+                }
+
+                doneBytes += itemBytes
+                doneEntries += itemEntries.size.coerceAtLeast(1)
+                val doneRatio = if (totalBytes > 0L) {
+                    doneBytes.toFloat() / totalBytes.toFloat()
+                } else {
+                    doneEntries.toFloat() / totalEntries.toFloat()
+                }
+                reportInner(doneRatio)
+            }
+        }
+
+        reportInner(1f, force = true)
+        return outZipFile.exists() && outZipFile.length() > 0L
+    }
+
     fun confirmCompress(baseNameInput: String, ext: String, password: String = "") {
         val cur = uiState.currentRawItems().toMutableList()
         val chosen = if (uiState.selectedIds.isNotEmpty()) {
@@ -2211,14 +2364,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             .replace(Regex("""\.(tar\.gz|zip|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE), "")
             .ifBlank { "luu_tru_${uiState.source.id}" }
 
+        if (!ext.equals("zip", ignoreCase = true) && (isRealLocalSource() || uiState.source.isNetwork)) {
+            showToast("Định dạng .$ext chưa hỗ trợ nén trực tiếp, hãy chọn .zip.")
+            return
+        }
+
         if (isRealLocalSource()) {
             val targetDir = File(uiState.currentPath())
             if (!targetDir.exists() || !targetDir.canWrite()) {
                 showToast("Không thể ghi tệp nén vào thư mục hiện tại.")
-                return
-            }
-            if (!ext.equals("zip", ignoreCase = true)) {
-                showToast("Định dạng .$ext chưa hỗ trợ ghi trực tiếp trên bộ nhớ thật, hãy chọn .zip.")
                 return
             }
             val existingNames = (targetDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
@@ -2243,6 +2397,16 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             )
 
             Thread {
+                var lastPct = -1
+                fun reportLocal(ratio: Float, force: Boolean = false) {
+                    val clamped = ratio.coerceIn(0f, 1f)
+                    val pct = (clamped * 100f).toInt()
+                    if (force || pct != lastPct) {
+                        lastPct = pct
+                        postProgress(clamped, statusPrefix)
+                    }
+                }
+
                 val created = runCatching {
                     val sourceFiles = chosen.mapNotNull { node ->
                         val f = File(node.realFilePath ?: "$basePath/${node.name}")
@@ -2250,34 +2414,19 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     }
                     if (sourceFiles.isEmpty()) return@runCatching false
 
-                    val usePassword = password.isNotEmpty()
-                    val baseParams = ZipParameters().apply {
-                        compressionMethod = CompressionMethod.DEFLATE
-                        compressionLevel = CompressionLevel.NORMAL
-                        if (usePassword) {
-                            isEncryptFiles = true
-                            encryptionMethod = EncryptionMethod.AES
-                            aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+                    reportLocal(0f, force = true)
+                    val ok = compressLocalSourcesToZip(
+                        sourceFiles = sourceFiles,
+                        outZipFile = outFile,
+                        password = password,
+                        onRangeProgress = { innerRatio ->
+                            reportLocal(innerRatio * 0.99f)
                         }
+                    )
+                    if (ok) {
+                        reportLocal(1f, force = true)
                     }
-
-                    val zf = if (usePassword) {
-                        Zip4jFile(outFile, password.toCharArray())
-                    } else {
-                        Zip4jFile(outFile)
-                    }
-
-                    postProgress(0.25f, statusPrefix)
-                    sourceFiles.forEachIndexed { i, srcFile ->
-                        if (srcFile.isDirectory) {
-                            zf.addFolder(srcFile, baseParams)
-                        } else {
-                            zf.addFile(srcFile, baseParams)
-                        }
-                        val pct = 25f + (((i + 1).toFloat() / sourceFiles.size.toFloat()) * 70f)
-                        postProgress(pct / 100f, statusPrefix)
-                    }
-                    outFile.exists() && outFile.length() > 0L
+                    ok
                 }.getOrDefault(false)
 
                 val msg = if (created) {
@@ -2298,6 +2447,201 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (created) {
                         refreshRealStorageMetadata(targetSource)
                     }
+                }
+            }.start()
+            return
+        }
+
+        val session = activeRemoteSession
+        if (uiState.source.isNetwork && uiState.source in uiState.connectedSources && session != null) {
+            val usedLower = cur.map { it.name.lowercase(Locale.ROOT) }.toSet()
+            val finalFileName = uniqueNameAgainstSet("$cleanBase.$ext", false, usedLower)
+            val baseRemote = uiState.currentPath().trimEnd('/')
+            val remoteZipTarget = if (baseRemote.isBlank()) "/$finalFileName" else "$baseRemote/$finalFileName"
+            val statusPrefix = "Đang nén \"$finalFileName\""
+            val targetSource = uiState.source
+            val showHidden = uiState.settings.showHidden
+            val cacheRoot = File(appContext?.cacheDir ?: File(System.getProperty("java.io.tmpdir", "/tmp")), "remote_compress_${System.currentTimeMillis()}")
+
+            uiState = uiState.copy(
+                showCompressModal = false,
+                selectedIds = emptySet(),
+                selectMode = false,
+                operationProgress = 0f,
+                operationLabel = "$statusPrefix • 0%",
+                toastMessage = "$statusPrefix (0%)"
+            )
+
+            Thread {
+                var lastPct = -1
+                fun reportNetwork(ratio: Float, force: Boolean = false) {
+                    val clamped = ratio.coerceIn(0f, 1f)
+                    val pct = (clamped * 100f).toInt()
+                    if (force || pct != lastPct) {
+                        lastPct = pct
+                        postProgress(clamped, statusPrefix)
+                    }
+                }
+
+                val outZipLocal = File(cacheRoot, finalFileName)
+                val created = runCatching {
+                    cacheRoot.mkdirs()
+                    kotlinx.coroutines.runBlocking {
+                        data class RemoteItemSpec(
+                            val node: FileNode,
+                            val remotePath: String,
+                            val localPath: File,
+                            val sizeBytes: Long
+                        )
+
+                        val totalKnownBytes = chosen.sumOf {
+                            if (it.isFolder) 0L else parseSizeToBytes(it.size).coerceAtLeast(0L)
+                        }
+                        val totalItems = chosen.size.coerceAtLeast(1)
+                        var downloadedBytes = 0L
+                        var downloadedItems = 0
+                        val buf = ByteArray(65536)
+
+                        fun reportDownload() {
+                            val dlRatio = if (totalKnownBytes > 0L) {
+                                (downloadedBytes.toFloat() / totalKnownBytes.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                (downloadedItems.toFloat() / totalItems.toFloat()).coerceIn(0f, 1f)
+                            }
+                            reportNetwork(dlRatio * 0.45f)
+                        }
+
+                        suspend fun downloadRemoteTree(
+                            remotePath: String,
+                            localTarget: File,
+                            isFolder: Boolean,
+                            knownSize: Long
+                        ) {
+                            if (!isFolder) {
+                                localTarget.parentFile?.mkdirs()
+                                var fileDone = 0L
+                                session.openInputStream(remotePath).use { input ->
+                                    BufferedOutputStream(FileOutputStream(localTarget), 65536).use { output ->
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            output.write(buf, 0, n)
+                                            fileDone += n
+                                            downloadedBytes += n
+                                            reportDownload()
+                                        }
+                                    }
+                                }
+                                if (knownSize <= 0L && fileDone > 0L) {
+                                    downloadedItems++
+                                    reportDownload()
+                                }
+                            } else {
+                                localTarget.mkdirs()
+                                val children = session.listDirectory(remotePath, showHidden = true)
+                                if (children.isEmpty()) {
+                                    downloadedItems++
+                                    reportDownload()
+                                    return
+                                }
+                                for (child in children) {
+                                    val childRemote = child.realFilePath?.takeIf { it.isNotBlank() }
+                                        ?: "${remotePath.trimEnd('/')}/${child.name}"
+                                    val childLocal = File(localTarget, child.name)
+                                    downloadRemoteTree(
+                                        remotePath = childRemote,
+                                        localTarget = childLocal,
+                                        isFolder = child.isFolder,
+                                        knownSize = parseSizeToBytes(child.size)
+                                    )
+                                }
+                            }
+                        }
+
+                        reportNetwork(0f, force = true)
+                        val downloadedSources = mutableListOf<File>()
+                        for (node in chosen) {
+                            val rPath = node.realFilePath?.takeIf { it.isNotBlank() }
+                                ?: "${baseRemote.ifBlank { "/" }.trimEnd('/')}/${node.name}"
+                            val lPath = File(cacheRoot, "src/${node.name}")
+                            val spec = RemoteItemSpec(
+                                node = node,
+                                remotePath = rPath,
+                                localPath = lPath,
+                                sizeBytes = parseSizeToBytes(node.size)
+                            )
+                            downloadRemoteTree(
+                                remotePath = spec.remotePath,
+                                localTarget = spec.localPath,
+                                isFolder = spec.node.isFolder,
+                                knownSize = spec.sizeBytes
+                            )
+                            if (spec.localPath.exists()) {
+                                downloadedSources.add(spec.localPath)
+                            }
+                            if (totalKnownBytes <= 0L) {
+                                downloadedItems++
+                                reportDownload()
+                            }
+                        }
+
+                        if (downloadedSources.isEmpty()) return@runBlocking false
+
+                        val zipOk = compressLocalSourcesToZip(
+                            sourceFiles = downloadedSources,
+                            outZipFile = outZipLocal,
+                            password = password,
+                            onRangeProgress = { zipInner ->
+                                reportNetwork(0.45f + zipInner * 0.49f)
+                            }
+                        )
+                        if (!zipOk) return@runBlocking false
+
+                        val zipTotalBytes = outZipLocal.length().coerceAtLeast(1L)
+                        var uploadedBytes = 0L
+                        BufferedInputStream(FileInputStream(outZipLocal), 65536).use { input ->
+                            BufferedOutputStream(session.openOutputStream(remoteZipTarget), 65536).use { output ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    uploadedBytes += n
+                                    val upRatio = (uploadedBytes.toFloat() / zipTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                    reportNetwork(0.94f + upRatio * 0.05f)
+                                }
+                            }
+                        }
+
+                        val refreshed = session.listDirectory(baseRemote.ifBlank { "/" }, showHidden)
+                        mainHandler.post {
+                            if (uiState.source == targetSource) {
+                                uiState = uiState.copy(trees = uiState.trees + (targetSource to refreshed))
+                            }
+                        }
+
+                        reportNetwork(1f, force = true)
+                        true
+                    }
+                }.getOrElse { false }
+
+                runCatching { cacheRoot.deleteRecursively() }
+
+                val msg = if (created) {
+                    if (password.isNotEmpty()) {
+                        "Đã nén có mật khẩu thành \"$finalFileName\" (100%)."
+                    } else {
+                        "Đã nén thành \"$finalFileName\" (100%)."
+                    }
+                } else {
+                    "Nén trên ${targetSource.label} thất bại. Kiểm tra kết nối hoặc quyền ghi máy chủ."
+                }
+
+                mainHandler.post {
+                    uiState = uiState.copy(
+                        operationProgress = null,
+                        operationLabel = null,
+                        toastMessage = msg
+                    )
                 }
             }.start()
             return
