@@ -329,6 +329,28 @@ private fun renderPdfPage(
     }
 }
 
+private suspend fun loadPdfPageState(
+    targetFile: File?,
+    pageNumber: Int,
+    fallbackPageCount: Int
+): PdfRenderResult {
+    val safeFallback = fallbackPageCount.coerceAtLeast(1)
+    return when {
+        targetFile == null || !targetFile.exists() || !targetFile.isFile -> PdfRenderResult(
+            pageCount = safeFallback,
+            bitmap = null,
+            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
+        )
+        else -> withContext(Dispatchers.IO) {
+            renderPdfPage(
+                targetFile = targetFile,
+                pageNumber = pageNumber,
+                fallbackPageCount = safeFallback
+            )
+        }
+    }
+}
+
 @Composable
 private fun PdfViewerDialog(
     fileName: String,
@@ -372,31 +394,18 @@ private fun PdfViewerDialog(
     LaunchedEffect(pdfFile, currentPage) {
         isLoading = true
         errorMessage = null
-        val targetFile = pdfFile
-        if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
-            pageCount = fallbackCount
-            if (currentPage > pageCount) {
-                currentPage = pageCount
-            }
-            renderedBitmap = null
-            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
-            isLoading = false
-        } else {
-            val renderResult = withContext(Dispatchers.IO) {
-                renderPdfPage(
-                    targetFile = targetFile,
-                    pageNumber = currentPage,
-                    fallbackPageCount = fallbackCount
-                )
-            }
-            pageCount = renderResult.pageCount
-            if (currentPage > pageCount) {
-                currentPage = pageCount
-            }
-            renderedBitmap = renderResult.bitmap
-            errorMessage = renderResult.errorMessage
-            isLoading = false
+        val renderResult = loadPdfPageState(
+            targetFile = pdfFile,
+            pageNumber = currentPage,
+            fallbackPageCount = fallbackCount
+        )
+        pageCount = renderResult.pageCount
+        if (currentPage > pageCount) {
+            currentPage = pageCount
         }
+        renderedBitmap = renderResult.bitmap
+        errorMessage = renderResult.errorMessage
+        isLoading = false
     }
 
     Dialog(
