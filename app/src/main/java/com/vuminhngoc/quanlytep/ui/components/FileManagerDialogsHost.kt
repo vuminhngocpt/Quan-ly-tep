@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
+import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
 import java.io.File
 
@@ -37,8 +38,9 @@ fun FileManagerDialogsHost(
     state.docModalTarget?.let { doc ->
         val isPdf = doc.name.endsWith(".pdf", ignoreCase = true)
         if (isPdf) {
-            val resolvedPdfFile = remember(doc, state.currentPath()) {
-                resolvePdfFileNode(doc, state.currentPath())
+            val currentPath = state.currentPath()
+            val resolvedPdfFile = remember(doc, currentPath) {
+                resolvePdfFileNode(doc, currentPath)
             }
             val parsedPageCount = remember(doc.notes, doc.textContent) {
                 extractPageCountHint(doc.notes) ?: extractPageCountHint(doc.textContent) ?: 1
@@ -200,7 +202,6 @@ fun FileManagerDialogsHost(
 
     // 6. Xác nhận xóa
     if (state.pendingDeleteIds.isNotEmpty()) {
-        val colors = LocalExtendedColors.current
         AlertDialog(
             onDismissRequest = { viewModel.cancelDelete() },
             title = { Text("Xác nhận xóa", fontWeight = FontWeight.Bold) },
@@ -210,7 +211,7 @@ fun FileManagerDialogsHost(
             confirmButton = {
                 Button(
                     onClick = { viewModel.confirmDelete() },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
                     Text("Xóa")
                 }
@@ -599,7 +600,7 @@ private fun ArchiveExtractDialog(
                 }
 
                 errorMessage?.let { err ->
-                    Text(text = err, color = colors.danger, fontSize = 12.sp)
+                    Text(text = err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
 
                 Row(
