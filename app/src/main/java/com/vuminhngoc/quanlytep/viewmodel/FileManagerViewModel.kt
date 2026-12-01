@@ -30,6 +30,7 @@ import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -1074,6 +1075,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     private fun resolveTargetFileForItem(item: FileNode): File {
+        val curDir = File(uiState.currentPath())
+        val inCur = File(curDir, item.name)
+        if (inCur.exists()) return inCur
+
         item.realFilePath?.takeIf { it.isNotBlank() }?.let { raw ->
             val direct = File(raw)
             if (direct.exists()) return direct
@@ -1082,10 +1087,23 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 if (alt.exists()) return alt
             }
         }
-        val curDir = File(uiState.currentPath())
-        val inCur = File(curDir, item.name)
-        if (inCur.exists()) return inCur
-        return item.realFilePath?.takeIf { it.isNotBlank() }?.let { File(it) } ?: inCur
+        return inCur
+    }
+
+    private fun readLocalTextUtf8(file: File): String? {
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            BufferedInputStream(FileInputStream(file), 65536).use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                String(out.toByteArray(), StandardCharsets.UTF_8)
+            }
+        }.getOrNull()
     }
 
     private fun openAzw3Document(item: FileNode) {
@@ -1153,7 +1171,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                 if (isRealLocalSource() && (isZip || isSevenZ || isTar)) {
                     val archiveFile = resolveArchiveFile(item)
-                    if (archiveFile != null && archiveFile.exists()) {
+                    if (archiveFile.exists()) {
                         val syncedItem = item.copy(realFilePath = archiveFile.absolutePath)
                         val key = archiveCacheKey(archiveFile)
                         val cached = archiveEntriesCache[key]
@@ -1263,7 +1281,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     )
                 }
             }
-            ItemKind.DOC -> uiState = uiState.copy(docModalTarget = item)
+            ItemKind.DOC -> openDocModal(item)
             ItemKind.IMAGE, ItemKind.VIDEO, ItemKind.AUDIO -> prepareMediaModal(item)
             ItemKind.FILE -> openInfoModal(item)
         }
@@ -1836,7 +1854,41 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun openDocModal(item: FileNode) {
-        uiState = uiState.copy(docModalTarget = item, infoModalTarget = null, infoModalDetail = null)
+        val resolvedFile = if (isRealLocalSource()) resolveTargetFileForItem(item) else null
+        val initialNode = if (resolvedFile != null && resolvedFile.exists()) {
+            item.copy(realFilePath = resolvedFile.absolutePath)
+        } else {
+            item
+        }
+        uiState = uiState.copy(docModalTarget = initialNode, infoModalTarget = null, infoModalDetail = null)
+
+        if (isRealLocalSource() && resolvedFile != null) {
+            val currentSource = uiState.source
+            val currentStack = uiState.folderStack
+            Thread {
+                val diskText = readLocalTextUtf8(resolvedFile) ?: return@Thread
+                val actualSize = formatSize(resolvedFile.length().coerceAtLeast(0L))
+                mainHandler.post {
+                    val updatedNode = initialNode.copy(
+                        realFilePath = resolvedFile.absolutePath,
+                        textContent = diskText,
+                        size = actualSize
+                    )
+                    val updatedList = getItemsAt(uiState.trees, currentSource, currentStack).map { row ->
+                        if (row.id == item.id) updatedNode else row
+                    }
+                    val nextTrees = if (updatedList.isNotEmpty()) {
+                        replaceItemsAt(uiState.trees, currentSource, currentStack, updatedList)
+                    } else {
+                        uiState.trees
+                    }
+                    uiState = uiState.copy(
+                        trees = nextTrees,
+                        docModalTarget = if (uiState.docModalTarget?.id == item.id) updatedNode else uiState.docModalTarget
+                    )
+                }
+            }.start()
+        }
     }
 
     fun closeDocModal() {
@@ -1844,12 +1896,160 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun saveDocText(itemId: String, newContent: String) {
+        val targetItem = uiState.currentRawItems().find { it.id == itemId }
+            ?: uiState.docModalTarget?.takeIf { it.id == itemId }
+        val bytes = newContent.toByteArray(StandardCharsets.UTF_8)
+        val formattedSize = formatSize(bytes.size.toLong())
+        val updatedDate = todayShort()
+
+        if (targetItem != null && isRealLocalSource()) {
+            val targetFile = resolveTargetFileForItem(targetItem)
+            val parentDir = targetFile.parentFile
+            if (parentDir != null && !parentDir.exists()) {
+                runCatching { parentDir.mkdirs() }
+            }
+            if (parentDir == null || !parentDir.exists() || !parentDir.canWrite() || (targetFile.exists() && !targetFile.canWrite())) {
+                showToast("Không có quyền ghi tệp \"${targetItem.name}\". Kiểm tra quyền bộ nhớ.")
+                return
+            }
+
+            val currentList = uiState.currentRawItems().map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        realFilePath = targetFile.absolutePath,
+                        textContent = newContent,
+                        size = formattedSize,
+                        modified = updatedDate
+                    )
+                } else item
+            }
+            val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, currentList)
+            val updatedItem = currentList.find { it.id == itemId }
+            val targetSource = uiState.source
+            val targetStack = uiState.folderStack
+
+            uiState = uiState.copy(
+                trees = nextTrees,
+                docModalTarget = updatedItem,
+                toastMessage = "Đang lưu \"${targetItem.name}\"..."
+            )
+
+            Thread {
+                val writeResult: Pair<Boolean, String> = runCatching {
+                    BufferedOutputStream(FileOutputStream(targetFile), 65536).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    if (targetFile.exists() && targetFile.isFile) {
+                        true to "Đã lưu \"${targetItem.name}\"."
+                    } else {
+                        false to "Không thể ghi tệp \"${targetItem.name}\" xuống bộ nhớ."
+                    }
+                }.getOrElse { err ->
+                    false to "Lỗi lưu tệp \"${targetItem.name}\": ${err.message ?: err.javaClass.simpleName}"
+                }
+
+                mainHandler.post {
+                    val verifiedText = if (writeResult.first) {
+                        readLocalTextUtf8(targetFile) ?: newContent
+                    } else {
+                        newContent
+                    }
+                    val actualSize = if (writeResult.first && targetFile.exists()) {
+                        formatSize(targetFile.length().coerceAtLeast(0L))
+                    } else {
+                        formattedSize
+                    }
+                    val syncedList = getItemsAt(uiState.trees, targetSource, targetStack).map { item ->
+                        if (item.id == itemId) {
+                            item.copy(
+                                realFilePath = targetFile.absolutePath,
+                                textContent = verifiedText,
+                                size = actualSize
+                            )
+                        } else item
+                    }
+                    val syncedTrees = if (syncedList.isNotEmpty()) {
+                        replaceItemsAt(uiState.trees, targetSource, targetStack, syncedList)
+                    } else {
+                        uiState.trees
+                    }
+                    val syncedDoc = uiState.docModalTarget?.let { doc ->
+                        if (doc.id == itemId) {
+                            doc.copy(
+                                realFilePath = targetFile.absolutePath,
+                                textContent = verifiedText,
+                                size = actualSize
+                            )
+                        } else doc
+                    }
+                    uiState = uiState.copy(
+                        trees = syncedTrees,
+                        docModalTarget = syncedDoc,
+                        toastMessage = writeResult.second
+                    )
+                    if (writeResult.first) {
+                        refreshRealStorageMetadata(targetSource)
+                    }
+                }
+            }.start()
+            return
+        }
+
+        val session = activeRemoteSession
+        if (targetItem != null && uiState.source.isNetwork && uiState.source in uiState.connectedSources && session != null) {
+            val baseRemote = uiState.currentPath().trimEnd('/')
+            val remotePath = targetItem.realFilePath?.takeIf { it.isNotBlank() }
+                ?: if (baseRemote.isBlank()) "/${targetItem.name}" else "$baseRemote/${targetItem.name}"
+            val src = uiState.source
+
+            val currentList = uiState.currentRawItems().map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        textContent = newContent,
+                        size = formattedSize,
+                        modified = updatedDate
+                    )
+                } else item
+            }
+            val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, currentList)
+            val updatedItem = currentList.find { it.id == itemId }
+
+            uiState = uiState.copy(
+                trees = nextTrees,
+                docModalTarget = updatedItem,
+                toastMessage = "Đang lưu \"${targetItem.name}\" lên ${src.label}..."
+            )
+
+            Thread {
+                val writeResult: Pair<Boolean, String> = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        session.openOutputStream(remotePath).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                    }
+                    true to "Đã lưu \"${targetItem.name}\" trên ${src.label}."
+                }.getOrElse { err ->
+                    false to "Lỗi lưu tệp trên ${src.label}: ${err.message ?: err.javaClass.simpleName}"
+                }
+
+                mainHandler.post {
+                    showToast(writeResult.second)
+                    if (writeResult.first && activeRemoteSession === session && uiState.source == src) {
+                        refreshRemoteDirectory(src, baseRemote.ifBlank { "/" })
+                    }
+                }
+            }.start()
+            return
+        }
+
         val currentList = uiState.currentRawItems().map { item ->
             if (item.id == itemId) {
                 item.copy(
                     textContent = newContent,
-                    size = formatSize(newContent.toByteArray(StandardCharsets.UTF_8).size.toLong()),
-                    modified = todayShort()
+                    size = formattedSize,
+                    modified = updatedDate
                 )
             } else item
         }
@@ -1892,7 +2092,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         if (isRealLocalSource()) {
             val archiveFile = resolveArchiveFile(archive)
-            if (archiveFile == null || !archiveFile.exists()) {
+            if (!archiveFile.exists()) {
                 showToast("Không tìm thấy tệp nén trên thiết bị.")
                 return
             }
