@@ -12,11 +12,13 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -35,7 +37,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,6 +73,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import kotlin.math.roundToInt
+
+private enum class PdfReadingTheme(val label: String) {
+    DARK("Tối"),
+    WARM("Ấm"),
+    LIGHT("Sáng")
+}
 
 private data class PdfPageRenderOutput(
     val pageCount: Int,
@@ -365,6 +375,9 @@ private fun PdfViewerDialog(
     var errorText by remember(fileName, pdfFile) { mutableStateOf<String?>(null) }
     var loading by remember(fileName, pdfFile) { mutableStateOf(true) }
 
+    var readingTheme by remember { mutableStateOf(PdfReadingTheme.DARK) }
+    var showControls by remember { mutableStateOf(true) }
+
     var pageInput by remember(fileName, pdfFile) { mutableStateOf("1") }
     var sliderPosition by remember(fileName, pdfFile) { mutableFloatStateOf(1f) }
     var isScrubbing by remember(fileName, pdfFile) { mutableStateOf(false) }
@@ -372,6 +385,14 @@ private fun PdfViewerDialog(
     var zoomScale by remember(fileName, pageNumber) { mutableFloatStateOf(1f) }
     var panX by remember(fileName, pageNumber) { mutableFloatStateOf(0f) }
     var panY by remember(fileName, pageNumber) { mutableFloatStateOf(0f) }
+
+    fun nextReadingTheme(current: PdfReadingTheme): PdfReadingTheme {
+        return when (current) {
+            PdfReadingTheme.DARK -> PdfReadingTheme.WARM
+            PdfReadingTheme.WARM -> PdfReadingTheme.LIGHT
+            PdfReadingTheme.LIGHT -> PdfReadingTheme.DARK
+        }
+    }
 
     fun jumpToPage(targetRaw: Int) {
         val clamped = targetRaw.coerceIn(1, totalPages.coerceAtLeast(1))
@@ -447,10 +468,20 @@ private fun PdfViewerDialog(
         loading = false
     }
 
+    val canvasBgColor = when (readingTheme) {
+        PdfReadingTheme.DARK -> Color(0xFF0E1013)
+        PdfReadingTheme.WARM -> Color(0xFF231E16)
+        PdfReadingTheme.LIGHT -> Color(0xFF1A1D22)
+    }
+    val pageTintFilter = when (readingTheme) {
+        PdfReadingTheme.DARK -> ColorFilter.tint(Color(0xFFD8DCE3), blendMode = BlendMode.Multiply)
+        PdfReadingTheme.WARM -> ColorFilter.tint(Color(0xFFF3E2C1), blendMode = BlendMode.Multiply)
+        PdfReadingTheme.LIGHT -> null
+    }
     val headerMeta = if (fileSize.isNotBlank()) {
-        "$fileSize • Trang $pageNumber / $totalPages"
+        "$fileSize • $pageNumber/$totalPages"
     } else {
-        "Trang $pageNumber / $totalPages"
+        "$pageNumber/$totalPages"
     }
     val displayedScrubPage = if (isScrubbing) {
         sliderPosition.roundToInt().coerceIn(1, totalPages.coerceAtLeast(1))
@@ -472,53 +503,75 @@ private fun PdfViewerDialog(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Đóng",
-                            tint = colors.text
-                        )
-                    }
-
-                    Column(
+                AnimatedVisibility(visible = showControls) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = fileName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = headerMeta,
-                            fontSize = 12.sp,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (zoomScale > 1f) {
-                        TextButton(
-                            onClick = {
-                                zoomScale = 1f
-                                panX = 0f
-                                panY = 0f
-                            }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            Text("100%")
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Đóng",
+                                tint = colors.text,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = fileName,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = headerMeta,
+                                fontSize = 11.sp,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (zoomScale > 1f) {
+                            TextButton(
+                                onClick = {
+                                    zoomScale = 1f
+                                    panX = 0f
+                                    panY = 0f
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("100%", fontSize = 11.5.sp)
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = { readingTheme = nextReadingTheme(readingTheme) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Contrast,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(readingTheme.label, fontSize = 11.5.sp)
                         }
                     }
                 }
@@ -527,8 +580,13 @@ private fun PdfViewerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF121418))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(canvasBgColor)
+                        .pointerInput(pageNumber) {
+                            detectTapGestures(
+                                onTap = { showControls = !showControls }
+                            )
+                        }
                         .pointerInput(pageNumber) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 val nextZoom = (zoomScale * zoom).coerceIn(1f, 4f)
@@ -552,9 +610,10 @@ private fun PdfViewerDialog(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = "$fileName - Trang $pageNumber",
                             contentScale = ContentScale.Fit,
+                            colorFilter = pageTintFilter,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(6.dp)
+                                .padding(2.dp)
                                 .graphicsLayer(
                                     scaleX = zoomScale,
                                     scaleY = zoomScale,
@@ -573,125 +632,134 @@ private fun PdfViewerDialog(
                     }
                 }
 
-                if (totalPages > 1) {
-                    Surface(
+                AnimatedVisibility(visible = showControls) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surface2,
-                        border = BorderStroke(1.dp, colors.border)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (totalPages > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "$displayedScrubPage",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text
+                                )
+                                Slider(
+                                    value = sliderPosition.coerceIn(1f, totalPages.toFloat()),
+                                    onValueChange = { value ->
+                                        isScrubbing = true
+                                        sliderPosition = value
+                                        pageInput = value.roundToInt().coerceIn(1, totalPages).toString()
+                                    },
+                                    onValueChangeFinished = {
+                                        val target = sliderPosition.roundToInt().coerceIn(1, totalPages)
+                                        isScrubbing = false
+                                        jumpToPage(target)
+                                    },
+                                    valueRange = 1f..totalPages.toFloat(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(26.dp)
+                                )
+                                Text(
+                                    text = "$totalPages",
+                                    fontSize = 11.5.sp,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Trang $displayedScrubPage",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.text
-                            )
-                            Slider(
-                                value = sliderPosition.coerceIn(1f, totalPages.toFloat()),
-                                onValueChange = { value ->
-                                    isScrubbing = true
-                                    sliderPosition = value
-                                    pageInput = value.roundToInt().coerceIn(1, totalPages).toString()
+                            OutlinedButton(
+                                onClick = {
+                                    if (pageNumber > 1) {
+                                        jumpToPage(pageNumber - 1)
+                                    }
                                 },
-                                onValueChangeFinished = {
-                                    val target = sliderPosition.roundToInt().coerceIn(1, totalPages)
-                                    isScrubbing = false
-                                    jumpToPage(target)
+                                enabled = pageNumber > 1,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("Trước", fontSize = 12.sp)
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pageInput,
+                                    onValueChange = { raw ->
+                                        pageInput = raw.filter { it.isDigit() }.take(6)
+                                    },
+                                    singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { submitPageInput() }
+                                    ),
+                                    modifier = Modifier
+                                        .width(56.dp)
+                                        .heightIn(min = 36.dp)
+                                )
+                                Text(
+                                    text = "/ $totalPages",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.text
+                                )
+                                FilledTonalButton(
+                                    onClick = { submitPageInput() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text("Đi", fontSize = 12.sp)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (pageNumber < totalPages) {
+                                        jumpToPage(pageNumber + 1)
+                                    }
                                 },
-                                valueRange = 1f..totalPages.toFloat(),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "$totalPages",
-                                fontSize = 12.sp,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (pageNumber > 1) {
-                                jumpToPage(pageNumber - 1)
+                                enabled = pageNumber < totalPages,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Sau", fontSize = 12.sp)
+                                Spacer(Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
-                        },
-                        enabled = pageNumber > 1
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Trước")
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = pageInput,
-                            onValueChange = { raw ->
-                                pageInput = raw.filter { it.isDigit() }.take(6)
-                            },
-                            singleLine = true,
-                            textStyle = LocalTextStyle.current.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center
-                            ),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = { submitPageInput() }
-                            ),
-                            modifier = Modifier.width(68.dp)
-                        )
-                        Text(
-                            text = "/ $totalPages",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.text
-                        )
-                        FilledTonalButton(
-                            onClick = { submitPageInput() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("Đi", fontSize = 12.sp)
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            if (pageNumber < totalPages) {
-                                jumpToPage(pageNumber + 1)
-                            }
-                        },
-                        enabled = pageNumber < totalPages
-                    ) {
-                        Text("Sau")
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
                 }
             }
