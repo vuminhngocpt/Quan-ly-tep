@@ -10,6 +10,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.text.Html
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -72,6 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 private enum class PdfReadingTheme(val label: String) {
@@ -83,6 +85,12 @@ private enum class PdfReadingTheme(val label: String) {
 private data class PdfPageRenderOutput(
     val pageCount: Int,
     val bitmap: Bitmap?,
+    val error: String?
+)
+
+private data class EpubExtractOutput(
+    val text: String,
+    val chapterCount: Int,
     val error: String?
 )
 
@@ -159,11 +167,11 @@ fun FileManagerDialogsHost(
     }
 
     state.docModalTarget?.let { target ->
-        val ext = getExtension(target.name).ifBlank { "txt" }
+        val ext = getExtension(target.name).ifBlank { "txt" }.lowercase()
+        val currentPath = state.currentPath()
         if (ext in PDF_EXTS) {
-            val currentPath = state.currentPath()
             val resolvedFile = remember(target.id, target.realFilePath, target.name, currentPath) {
-                findPdfFile(target, currentPath)
+                findLocalFile(target, currentPath)
             }
             val hintPages = remember(target.notes, target.textContent) {
                 parsePdfPageHint(target.notes) ?: parsePdfPageHint(target.textContent) ?: 1
@@ -173,6 +181,16 @@ fun FileManagerDialogsHost(
                 fileSize = target.size,
                 pdfFile = resolvedFile,
                 fallbackPages = hintPages,
+                onDismiss = { viewModel.closeDocModal() }
+            )
+        } else if (ext == "epub") {
+            val resolvedFile = remember(target.id, target.realFilePath, target.name, currentPath) {
+                findLocalFile(target, currentPath)
+            }
+            EpubViewerDialog(
+                item = target,
+                epubFile = resolvedFile,
+                onToast = { viewModel.showToast(it) },
                 onDismiss = { viewModel.closeDocModal() }
             )
         } else {
@@ -286,7 +304,7 @@ fun FileManagerDialogsHost(
     }
 }
 
-private fun findPdfFile(node: FileNode, currentPath: String): File? {
+private fun findLocalFile(node: FileNode, currentPath: String): File? {
     val candidates = mutableListOf<File>()
     val rawPath = node.realFilePath?.trim().orEmpty()
     if (rawPath.isNotEmpty()) {
@@ -313,6 +331,73 @@ private fun parsePdfPageHint(text: String?): Int? {
     val match = Regex("""(\d+)\s*trang""", RegexOption.IGNORE_CASE).find(text)
     val value = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
     return value.coerceAtLeast(1)
+}
+
+private fun extractEpubTextSync(file: File): EpubExtractOutput {
+    return try {
+        val entries = linkedMapOf<String, String>()
+        ZipInputStream(file.inputStream().buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val lower = entry.name.lowercase()
+                    if (lower.endsWith(".xhtml") || lower.endsWith(".html") || lower.endsWith(".htm")) {
+                        val rawHtml = String(zis.readBytes(), Charsets.UTF_8)
+                        val cleaned = htmlToReadableText(rawHtml)
+                        if (cleaned.isNotBlank()) {
+                            entries[entry.name] = cleaned
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        if (entries.isEmpty()) {
+            EpubExtractOutput(
+                text = "",
+                chapterCount = 0,
+                error = "Không tìm thấy nội dung chương văn bản trong tệp EPUB."
+            )
+        } else {
+            val ordered = entries.entries.sortedBy { it.key.lowercase() }
+            val combined = buildString {
+                ordered.forEachIndexed { index, (name, body) ->
+                    if (index > 0) append("\n\n────────────────────\n\n")
+                    val shortTitle = name.substringAfterLast('/')
+                    append("[$shortTitle]\n\n")
+                    append(body)
+                }
+            }
+            EpubExtractOutput(
+                text = combined,
+                chapterCount = ordered.size,
+                error = null
+            )
+        }
+    } catch (e: Exception) {
+        EpubExtractOutput(
+            text = "",
+            chapterCount = 0,
+            error = e.localizedMessage ?: "Không thể đọc tệp EPUB."
+        )
+    }
+}
+
+private fun htmlToReadableText(rawHtml: String): String {
+    val withoutScripts = rawHtml
+        .replace(Regex("""<style[^>]*>.*?</style>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
+        .replace(Regex("""<script[^>]*>.*?</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
+        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""</(p|div|h[1-6]|li|tr|blockquote|section|article)>""", RegexOption.IGNORE_CASE), "\n\n")
+
+    val plain = Html.fromHtml(withoutScripts, Html.FROM_HTML_MODE_LEGACY).toString()
+    return plain
+        .replace("\r\n", "\n")
+        .replace(Regex("""[ \t]+"""), " ")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
 }
 
 private fun renderPdfPageSync(
@@ -353,6 +438,231 @@ private fun renderPdfPageSync(
         try {
             pfd?.close()
         } catch (_: Exception) {
+        }
+    }
+}
+
+@Composable
+private fun EpubViewerDialog(
+    item: FileNode,
+    epubFile: File?,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalExtendedColors.current
+
+    var loading by remember(item.id, epubFile) { mutableStateOf(true) }
+    var chapterCount by remember(item.id, epubFile) { mutableIntStateOf(0) }
+    var extractedText by remember(item.id, epubFile) {
+        mutableStateOf(item.textContent.orEmpty())
+    }
+    var errorText by remember(item.id, epubFile) { mutableStateOf<String?>(null) }
+
+    var fontSize by remember { mutableIntStateOf(15) }
+    var readingTheme by remember { mutableStateOf(PdfReadingTheme.DARK) }
+    var showControls by remember { mutableStateOf(true) }
+
+    fun nextReadingTheme(current: PdfReadingTheme): PdfReadingTheme {
+        return when (current) {
+            PdfReadingTheme.DARK -> PdfReadingTheme.WARM
+            PdfReadingTheme.WARM -> PdfReadingTheme.LIGHT
+            PdfReadingTheme.LIGHT -> PdfReadingTheme.DARK
+        }
+    }
+
+    LaunchedEffect(item.id, epubFile) {
+        loading = true
+        errorText = null
+        val target = epubFile
+        if (target == null || !target.exists() || !target.isFile) {
+            if (item.textContent.isNullOrBlank()) {
+                errorText = "Không tìm thấy tệp EPUB trên thiết bị."
+            } else {
+                extractedText = item.textContent
+            }
+            loading = false
+            return@LaunchedEffect
+        }
+
+        val out = withContext(Dispatchers.IO) {
+            extractEpubTextSync(target)
+        }
+        chapterCount = out.chapterCount
+        if (out.error != null && out.text.isBlank()) {
+            errorText = out.error
+        } else {
+            extractedText = out.text
+        }
+        loading = false
+    }
+
+    val readerBg = when (readingTheme) {
+        PdfReadingTheme.DARK -> Color(0xFF101318)
+        PdfReadingTheme.WARM -> Color(0xFF231D14)
+        PdfReadingTheme.LIGHT -> Color(0xFFF7F5EE)
+    }
+    val readerTextColor = when (readingTheme) {
+        PdfReadingTheme.DARK -> Color(0xFFE6EAF0)
+        PdfReadingTheme.WARM -> Color(0xFFF0E2C8)
+        PdfReadingTheme.LIGHT -> Color(0xFF1A1C20)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(0.dp),
+            color = colors.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AnimatedVisibility(visible = showControls) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Đóng",
+                                tint = colors.text,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.name,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val metaText = if (chapterCount > 0) {
+                                "${item.size} • $chapterCount phần"
+                            } else {
+                                item.size
+                            }
+                            Text(
+                                text = metaText,
+                                fontSize = 11.sp,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        TextButton(
+                            onClick = { fontSize = (fontSize - 1).coerceAtLeast(12) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("A-", fontSize = 11.5.sp)
+                        }
+
+                        TextButton(
+                            onClick = { fontSize = (fontSize + 1).coerceAtMost(24) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("A+", fontSize = 11.5.sp)
+                        }
+
+                        FilledTonalButton(
+                            onClick = { readingTheme = nextReadingTheme(readingTheme) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Contrast,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(readingTheme.label, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(readerBg)
+                        .pointerInput(item.id) {
+                            detectTapGestures(
+                                onTap = { showControls = !showControls }
+                            )
+                        }
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    contentAlignment = if (loading || errorText != null) Alignment.Center else Alignment.TopStart
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator()
+                    } else if (errorText != null && extractedText.isBlank()) {
+                        Text(
+                            text = errorText.orEmpty(),
+                            color = readerTextColor,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            text = extractedText.ifBlank { "Không có nội dung hiển thị." },
+                            color = readerTextColor,
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.55f).sp
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showControls) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText(item.name, extractedText))
+                                onToast("Đã sao chép nội dung sách EPUB.")
+                            },
+                            enabled = extractedText.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("Sao chép", fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onDismiss,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("Đóng", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
