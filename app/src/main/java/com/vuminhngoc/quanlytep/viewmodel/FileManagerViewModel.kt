@@ -480,10 +480,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         } else {
             fitDisplayText(meta.shortTag.ifBlank { source.label }, 24)
         }
-        return meta.copy(
-            busType = "",
-            shortTag = cleanShortTag
-        )
+        return meta.copy(shortTag = cleanShortTag)
     }
 
     fun refreshRealStorageMetadata(targetSource: StorageSource = uiState.source) {
@@ -497,7 +494,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             uiState = uiState.copy(
                 storageMeta = uiState.storageMeta + (
                     targetSource to baseMeta.copy(
-                        busType = "",
                         usedBytes = 0L,
                         totalBytes = 0L
                     )
@@ -512,7 +508,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         if (!dir.exists() || !dir.isDirectory) {
             val updated = baseMeta.copy(
                 path = resolvedPath,
-                busType = "",
                 usedBytes = 0L,
                 totalBytes = 0L
             )
@@ -529,7 +524,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             if (total > 0L && available in 0L..total) {
                 val updated = baseMeta.copy(
                     path = resolvedPath,
-                    busType = "",
                     usedBytes = total - available,
                     totalBytes = total
                 )
@@ -539,14 +533,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             } else {
                 uiState = uiState.copy(
                     storageMeta = uiState.storageMeta + (
-                        targetSource to baseMeta.copy(path = resolvedPath, busType = "")
+                        targetSource to baseMeta.copy(path = resolvedPath)
                     )
                 )
             }
         } catch (_: Exception) {
             uiState = uiState.copy(
                 storageMeta = uiState.storageMeta + (
-                    targetSource to baseMeta.copy(path = resolvedPath, busType = "")
+                    targetSource to baseMeta.copy(path = resolvedPath)
                 )
             )
         }
@@ -3043,7 +3037,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             mode = mode,
             user = finalUser,
             encoding = encoding,
-            busType = "",
             shortTag = fitDisplayText(
                 "${source.label} • $shortHost${if (finalPort.isNotEmpty()) ":$finalPort" else ""}",
                 28
