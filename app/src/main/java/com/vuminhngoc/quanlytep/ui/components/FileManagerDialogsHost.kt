@@ -1766,6 +1766,8 @@ private fun DocumentViewerDialog(
     var lineNums by remember { mutableStateOf(true) }
     var searchQuery by remember(item.id) { mutableStateOf("") }
     var draft by remember(item.id, initialText) { mutableStateOf(initialText) }
+    var readingTheme by remember { mutableStateOf(PdfReadingTheme.DARK) }
+    var showControls by remember { mutableStateOf(true) }
 
     val activeContent = if (tab == "edit") draft else initialText
     val hitCount = remember(activeContent, searchQuery) {
@@ -1774,75 +1776,209 @@ private fun DocumentViewerDialog(
         else Regex(Regex.escape(term), RegexOption.IGNORE_CASE).findAll(activeContent).count()
     }
 
-    BaseModalCard(
-        title = item.name,
-        subtitle = "${ext.uppercase()} • ${item.size} • $hitCount khớp",
-        onDismiss = onDismiss,
-        wide = true,
-        footer = {
-            OutlinedButton(onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText(item.name, activeContent))
-                onToast("Đã sao chép nội dung tài liệu.")
-            }) { Text("Sao chép") }
-            if (tab == "edit") {
-                Spacer(Modifier.width(6.dp))
-                Button(onClick = {
-                    onSaveText(draft)
-                    tab = "raw"
-                }) { Text("Lưu thay đổi") }
-            }
-            Spacer(Modifier.width(6.dp))
-            OutlinedButton(onClick = onDismiss) { Text("Đóng") }
+    fun nextReadingTheme(current: PdfReadingTheme): PdfReadingTheme {
+        return when (current) {
+            PdfReadingTheme.DARK -> PdfReadingTheme.WARM
+            PdfReadingTheme.WARM -> PdfReadingTheme.LIGHT
+            PdfReadingTheme.LIGHT -> PdfReadingTheme.DARK
         }
+    }
+
+    val readerBg = when (readingTheme) {
+        PdfReadingTheme.DARK -> Color(0xFF101318)
+        PdfReadingTheme.WARM -> Color(0xFF231D14)
+        PdfReadingTheme.LIGHT -> Color(0xFFF7F5EE)
+    }
+    val readerTextColor = when (readingTheme) {
+        PdfReadingTheme.DARK -> Color(0xFFE6EAF0)
+        PdfReadingTheme.WARM -> Color(0xFFF0E2C8)
+        PdfReadingTheme.LIGHT -> Color(0xFF1A1C20)
+    }
+
+    val subtitleText = buildString {
+        append(ext.uppercase())
+        if (item.size.isNotBlank()) append(" • ${item.size}")
+        append(" • $hitCount khớp")
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(0.dp),
+            color = colors.surface
         ) {
-            FilterChip(selected = tab == "raw", onClick = { tab = "raw" }, label = { Text("Văn bản") })
-            FilterChip(selected = tab == "edit", onClick = { tab = "edit" }, label = { Text("Chỉnh sửa") })
-            FilterChip(selected = false, onClick = { fontSize = (fontSize - 1).coerceAtLeast(10) }, label = { Text("A-") })
-            FilterChip(selected = false, onClick = { fontSize = (fontSize + 1).coerceAtMost(20) }, label = { Text("A+") })
-            FilterChip(selected = lineNums, onClick = { lineNums = !lineNums }, label = { Text("Số dòng") })
-        }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Tìm từ khóa trong tài liệu...") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (tab == "edit") {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                minLines = 7,
-                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = fontSize.sp),
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
-            val lines = initialText.lines()
-            val formatted = if (lineNums) {
-                lines.mapIndexed { idx, line -> "${(idx + 1).toString().padStart(3, ' ')}  $line" }.joinToString("\n")
-            } else initialText
-
-            Box(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surface2)
-                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                    .padding(12.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = formatted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = fontSize.sp,
-                    color = colors.text
-                )
+                AnimatedVisibility(visible = showControls) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Đóng",
+                                    tint = colors.text,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitleText,
+                                    fontSize = 11.sp,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = { readingTheme = nextReadingTheme(readingTheme) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Contrast,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(readingTheme.label, fontSize = 11.5.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(selected = tab == "raw", onClick = { tab = "raw" }, label = { Text("Văn bản") })
+                            FilterChip(selected = tab == "edit", onClick = { tab = "edit" }, label = { Text("Chỉnh sửa") })
+                            FilterChip(selected = false, onClick = { fontSize = (fontSize - 1).coerceAtLeast(10) }, label = { Text("A-") })
+                            FilterChip(selected = false, onClick = { fontSize = (fontSize + 1).coerceAtMost(22) }, label = { Text("A+") })
+                            FilterChip(selected = lineNums, onClick = { lineNums = !lineNums }, label = { Text("Số dòng") })
+                        }
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Tìm từ khóa trong tài liệu...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (tab == "edit") {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.45f).sp
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                } else {
+                    val lines = initialText.lines()
+                    val formatted = if (lineNums) {
+                        lines.mapIndexed { idx, line -> "${(idx + 1).toString().padStart(3, ' ')}  $line" }.joinToString("\n")
+                    } else initialText
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(readerBg)
+                            .pointerInput(item.id) {
+                                detectTapGestures(
+                                    onTap = { showControls = !showControls }
+                                )
+                            }
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp)
+                    ) {
+                        Text(
+                            text = formatted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.45f).sp,
+                            color = readerTextColor
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showControls) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText(item.name, activeContent))
+                                onToast("Đã sao chép nội dung tài liệu.")
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("Sao chép", fontSize = 12.sp)
+                        }
+                        if (tab == "edit") {
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    onSaveText(draft)
+                                    tab = "raw"
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Lưu thay đổi", fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("Đóng", fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
     }
