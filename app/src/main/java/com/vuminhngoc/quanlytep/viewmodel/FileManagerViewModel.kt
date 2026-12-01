@@ -1122,6 +1122,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             openAzw3Document(item)
             return
         }
+        if (item.name.endsWith(".epub", ignoreCase = true)) {
+            openDocModal(item)
+            return
+        }
         when (item.detectKind()) {
             ItemKind.FOLDER -> {
                 val nextStack = uiState.folderStack + FolderStep(item.id, item.name)
