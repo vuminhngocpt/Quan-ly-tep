@@ -360,11 +360,20 @@ private fun PdfViewerDialog(
     var offsetX by remember(fileName, currentPage) { mutableFloatStateOf(0f) }
     var offsetY by remember(fileName, currentPage) { mutableFloatStateOf(0f) }
 
+    DisposableEffect(renderedBitmap) {
+        val currentBmp = renderedBitmap
+        onDispose {
+            if (currentBmp != null && !currentBmp.isRecycled) {
+                runCatching { currentBmp.recycle() }
+            }
+        }
+    }
+
     LaunchedEffect(pdfFile, currentPage) {
         isLoading = true
         errorMessage = null
         val targetFile = pdfFile
-        val result = if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
+        val result: PdfRenderResult = if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
             PdfRenderResult(
                 pageCount = fallbackCount,
                 bitmap = null,
@@ -459,7 +468,7 @@ private fun PdfViewerDialog(
                     val activeBitmap = renderedBitmap
                     when {
                         isLoading -> CircularProgressIndicator()
-                        activeBitmap != null -> {
+                        activeBitmap != null && !activeBitmap.isRecycled -> {
                             Image(
                                 bitmap = activeBitmap.asImageBitmap(),
                                 contentDescription = "$fileName - Trang $currentPage",
