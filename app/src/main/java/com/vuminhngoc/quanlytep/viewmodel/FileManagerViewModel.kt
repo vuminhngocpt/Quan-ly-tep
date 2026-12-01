@@ -1171,7 +1171,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                 if (isRealLocalSource() && (isZip || isSevenZ || isTar)) {
                     val archiveFile = resolveArchiveFile(item)
-                    if (archiveFile.exists()) {
+                    if (archiveFile != null && archiveFile.exists()) {
                         val syncedItem = item.copy(realFilePath = archiveFile.absolutePath)
                         val key = archiveCacheKey(archiveFile)
                         val cached = archiveEntriesCache[key]
@@ -2092,7 +2092,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         if (isRealLocalSource()) {
             val archiveFile = resolveArchiveFile(archive)
-            if (!archiveFile.exists()) {
+            if (archiveFile == null || !archiveFile.exists()) {
                 showToast("Không tìm thấy tệp nén trên thiết bị.")
                 return
             }
@@ -2314,7 +2314,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 val resultMsg = when {
                     ok && intoSubfolder -> "Đã giải nén $extractedCount mục vào thư mục con \"$finalSubName\" (100%)."
                     ok -> "Đã giải nén $extractedCount mục vào thư mục hiện tại (100%)."
-                    errorReason != null -> errorReason!!
+                    errorReason != null -> errorReason
                     else -> "Không có mục nào được trích xuất (tệp trống hoặc sai cấu trúc lưu trữ)."
                 }
 
