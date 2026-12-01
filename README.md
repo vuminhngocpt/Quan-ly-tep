@@ -7,6 +7,7 @@
   - 28/11/2026 cập nhật bộ điều khiển usb otg cho phép đọc giữ liệu bộ nhớ usb otg
   - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok , cập nhật trình xem ảnh , cập nhật mật khẩu cho tệp zip,cập nhật icon ứng dụng ảnh chữa cháy thôi dow mạng về tui lười vẽ , cập nhật xem video mp4 
   - 30/11/2026 cập phật thêm nút thoát ứng dụng , NAS , FTP , sửa lỗi ổn định hệ thống , khắc phục tạo tệp txt không thành công ,cập nhật đọc tệp pdf 
+  - 01/12/2026 cập nhật đọc tệp pdf chế độ đỡ mỏi mắt ,cho phép xem toàn màn hình nếu tệp pdf hỗ trợ 
 
  ## Tải Về 
   - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
