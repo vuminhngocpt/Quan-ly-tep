@@ -373,29 +373,30 @@ private fun PdfViewerDialog(
         isLoading = true
         errorMessage = null
         val targetFile = pdfFile
-        val result: PdfRenderResult = if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
-            PdfRenderResult(
-                pageCount = fallbackCount,
-                bitmap = null,
-                errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
-            )
+        if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
+            pageCount = fallbackCount
+            if (currentPage > pageCount) {
+                currentPage = pageCount
+            }
+            renderedBitmap = null
+            errorMessage = "Không tìm thấy tệp PDF thực trên thiết bị."
+            isLoading = false
         } else {
-            withContext(Dispatchers.IO) {
+            val renderResult = withContext(Dispatchers.IO) {
                 renderPdfPage(
                     targetFile = targetFile,
                     pageNumber = currentPage,
                     fallbackPageCount = fallbackCount
                 )
             }
+            pageCount = renderResult.pageCount
+            if (currentPage > pageCount) {
+                currentPage = pageCount
+            }
+            renderedBitmap = renderResult.bitmap
+            errorMessage = renderResult.errorMessage
+            isLoading = false
         }
-
-        pageCount = result.pageCount
-        if (currentPage > pageCount) {
-            currentPage = pageCount
-        }
-        renderedBitmap = result.bitmap
-        errorMessage = result.errorMessage
-        isLoading = false
     }
 
     Dialog(
