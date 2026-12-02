@@ -108,9 +108,12 @@ fun FileManagerDialogsHost(
     state: FileManagerUiState,
     viewModel: FileManagerViewModel
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentPath = state.currentPath()
 
     state.longPressTarget?.let { target ->
+        val isApkFile = !target.isFolder && getExtension(target.name).equals("apk", ignoreCase = true)
         LongPressQuickDialog(
             item = target,
             source = state.source,
@@ -122,6 +125,44 @@ fun FileManagerDialogsHost(
             onMove = { viewModel.stageClipboard(ClipboardMode.MOVE) },
             onPaste = { viewModel.pasteClipboard() },
             onCompress = { viewModel.openCompressModal() },
+            onExtractApk = if (isApkFile) {
+                {
+                    viewModel.dismissLongPressSheet()
+                    viewModel.showToast("Đang giải nén ${target.name}...")
+                    scope.launch {
+                        val baseDir = withContext(Dispatchers.IO) {
+                            resolveApkOutputBaseDir(context, target, currentPath)
+                        }
+                        val extractResult = withContext(Dispatchers.IO) {
+                            val stream = openArchiveInputStream(context, target, currentPath)
+                            if (stream == null) {
+                                Result.failure(IllegalStateException("Không tìm thấy luồng dữ liệu của tệp APK."))
+                            } else {
+                                stream.use {
+                                    extractApkSync(
+                                        inputStream = it,
+                                        baseOutDir = baseDir,
+                                        archiveName = target.name,
+                                        intoSubfolder = true,
+                                        selectedNames = null
+                                    )
+                                }
+                            }
+                        }
+                        extractResult.fold(
+                            onSuccess = { (outFolder, count) ->
+                                viewModel.refreshRealStorageMetadata(state.source)
+                                viewModel.showToast("Đã giải nén $count mục vào thư mục ${outFolder.name}")
+                            },
+                            onFailure = { err ->
+                                viewModel.showToast(err.localizedMessage ?: "Giải nén tệp APK thất bại.")
+                            }
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             onRename = { viewModel.openInfoModal(target) },
             onDetail = { viewModel.openInfoModal(target) },
             onDeselect = {
@@ -1635,6 +1676,7 @@ private fun LongPressQuickDialog(
     onMove: () -> Unit,
     onPaste: () -> Unit,
     onCompress: () -> Unit,
+    onExtractApk: (() -> Unit)? = null,
     onRename: () -> Unit,
     onDetail: () -> Unit,
     onDeselect: () -> Unit,
@@ -1674,6 +1716,22 @@ private fun LongPressQuickDialog(
             }
         }
     ) {
+        if (onExtractApk != null) {
+            Button(
+                onClick = onExtractApk,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderZip,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Giải nén APK", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
         val actions = listOf(
             Triple("Sao chép", true, onCopy),
             Triple("Di chuyển", true, onMove),
