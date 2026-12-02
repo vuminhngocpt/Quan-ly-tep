@@ -1,8 +1,10 @@
 package com.vuminhngoc.quanlytep.ui.components
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -13,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.text.Html
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.webkit.MimeTypeMap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.vuminhngoc.quanlytep.data.FtpRemoteSession
 import com.vuminhngoc.quanlytep.data.SeedDataRepository
 import com.vuminhngoc.quanlytep.data.SmbRemoteSession
@@ -99,9 +103,12 @@ fun FileManagerDialogsHost(
     state: FileManagerUiState,
     viewModel: FileManagerViewModel
 ) {
+    val currentPath = state.currentPath()
+
     state.longPressTarget?.let { target ->
         LongPressQuickDialog(
             item = target,
+            currentPath = currentPath,
             selectedCount = state.selectedIds.size,
             hasClipboard = state.clipboard != null,
             onDismiss = { viewModel.dismissLongPressSheet() },
@@ -116,7 +123,8 @@ fun FileManagerDialogsHost(
                 viewModel.deselectAll()
                 viewModel.showToast("Đã bỏ chọn tất cả mục.")
             },
-            onDelete = { viewModel.requestDeleteSelected() }
+            onDelete = { viewModel.requestDeleteSelected() },
+            onToast = { viewModel.showToast(it) }
         )
     }
 
@@ -168,7 +176,6 @@ fun FileManagerDialogsHost(
 
     state.docModalTarget?.let { target ->
         val ext = getExtension(target.name).ifBlank { "txt" }.lowercase()
-        val currentPath = state.currentPath()
         if (ext in PDF_EXTS) {
             val resolvedFile = remember(target.id, target.realFilePath, target.name, currentPath) {
                 findLocalFile(target, currentPath)
@@ -304,10 +311,122 @@ fun FileManagerDialogsHost(
     }
 }
 
+private fun guessMimeTypeFromName(fileName: String, kind: ItemKind? = null): String {
+    val ext = getExtension(fileName).lowercase()
+    when (ext) {
+        "apk" -> return "application/vnd.android.package-archive"
+        "md", "markdown" -> return "text/markdown"
+        "json" -> return "application/json"
+        "csv" -> return "text/csv"
+        "log", "txt" -> return "text/plain"
+        "xml" -> return "application/xml"
+        "html", "htm" -> return "text/html"
+        "pdf" -> return "application/pdf"
+        "epub" -> return "application/epub+zip"
+        "zip" -> return "application/zip"
+    }
+    if (ext.isNotEmpty()) {
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+    }
+    return when (kind) {
+        ItemKind.IMAGE -> "image/*"
+        ItemKind.VIDEO -> "video/*"
+        ItemKind.AUDIO -> "audio/*"
+        ItemKind.DOC -> "text/plain"
+        else -> "*/*"
+    }
+}
+
+private fun resolveUriForExternalApp(
+    context: Context,
+    item: FileNode,
+    currentPath: String = ""
+): Uri? {
+    val raw = item.realFilePath?.trim().orEmpty()
+    if (raw.startsWith("content://")) {
+        return Uri.parse(raw)
+    }
+
+    val existingFile = findLocalFile(item, currentPath)
+    val targetFile = if (existingFile != null && existingFile.exists() && existingFile.isFile) {
+        existingFile
+    } else if (!item.isFolder && item.textContent != null) {
+        val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+            .ifBlank { "tai_lieu.txt" }
+        val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
+        File(shareDir, safeName).apply {
+            writeText(item.textContent, Charsets.UTF_8)
+        }
+    } else {
+        null
+    } ?: return null
+
+    if (!targetFile.exists() || !targetFile.isFile) return null
+
+    val authority = "${context.packageName}.fileprovider"
+    return runCatching {
+        FileProvider.getUriForFile(context, authority, targetFile)
+    }.getOrElse {
+        Uri.fromFile(targetFile)
+    }
+}
+
+private fun openItemWithExternalApp(
+    context: Context,
+    item: FileNode,
+    currentPath: String = "",
+    onToast: (String) -> Unit
+) {
+    if (item.isFolder) {
+        onToast("Thư mục không thể mở bằng ứng dụng ngoài.")
+        return
+    }
+
+    val uri = resolveUriForExternalApp(
+        context = context,
+        item = item,
+        currentPath = currentPath
+    )
+    if (uri == null) {
+        onToast("Không tìm thấy tệp trên bộ nhớ máy.")
+        return
+    }
+
+    val mimeType = guessMimeTypeFromName(item.name, item.detectKind())
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mimeType)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (uri.scheme == "file") {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    val chooserIntent = Intent.createChooser(viewIntent, "Mở \"${item.name}\" bằng").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    try {
+        context.startActivity(chooserIntent)
+    } catch (_: ActivityNotFoundException) {
+        try {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(fallbackIntent, "Mở \"${item.name}\" bằng"))
+        } catch (_: ActivityNotFoundException) {
+            onToast("Không có ứng dụng nào trong máy hỗ trợ mở tệp này.")
+        } catch (e: Exception) {
+            onToast("Không thể mở tệp: ${e.localizedMessage ?: "Lỗi không xác định"}")
+        }
+    } catch (e: Exception) {
+        onToast("Không thể mở tệp: ${e.localizedMessage ?: "Lỗi không xác định"}")
+    }
+}
+
 private fun findLocalFile(node: FileNode, currentPath: String): File? {
     val candidates = mutableListOf<File>()
     val rawPath = node.realFilePath?.trim().orEmpty()
-    if (rawPath.isNotEmpty()) {
+    if (rawPath.isNotEmpty() && !rawPath.startsWith("content://")) {
         candidates.add(File(rawPath))
         if (rawPath.startsWith("/sdcard/")) {
             candidates.add(File(rawPath.replaceFirst("/sdcard/", "/storage/emulated/0/")))
@@ -1330,6 +1449,7 @@ private fun BaseModalCard(
 @Composable
 private fun LongPressQuickDialog(
     item: FileNode,
+    currentPath: String,
     selectedCount: Int,
     hasClipboard: Boolean,
     onDismiss: () -> Unit,
@@ -1340,8 +1460,10 @@ private fun LongPressQuickDialog(
     onRename: () -> Unit,
     onDetail: () -> Unit,
     onDeselect: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onToast: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val colors = LocalExtendedColors.current
     val sub = "${item.detectKind().name}${if (item.size.isNotBlank()) " • ${item.size}" else ""} • Đã chọn $selectedCount mục"
 
@@ -1350,7 +1472,28 @@ private fun LongPressQuickDialog(
         subtitle = sub,
         onDismiss = onDismiss,
         footer = {
-            OutlinedButton(onClick = onDismiss) { Text("Đóng") }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        openItemWithExternalApp(
+                            context = context,
+                            item = item,
+                            currentPath = currentPath,
+                            onToast = onToast
+                        )
+                    },
+                    enabled = !item.isFolder
+                ) {
+                    Text("Mở bằng")
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Đóng")
+                }
+            }
         }
     ) {
         val actions = listOf(
