@@ -12,7 +12,7 @@
  
 - 01/12/2026 cập nhật đọc tệp pdf chế độ đỡ mỏi mắt ,cho phép xem toàn màn hình nếu tệp pdf hỗ trợ , cập nhật cho phép chỉnh sửa tệp txt , cập nhật tên bộ nhớ chính xác , sửa lỗi ổn định hệ thống,cập nhật trình xem xml
 
-  -02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy , sửa nút quay về và tiến lên to và rõ ràng dễ bấm hơn ...
+  -02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy , sửa nút quay về và tiến lên to và rõ ràng dễ bấm hơn , cập nhật tính năng giải nén tệp apk trực tiếp giữ chọn sẽ có mục giải nén
 
  ## Tải Về 
 
