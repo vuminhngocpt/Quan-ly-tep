@@ -37,6 +37,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -799,6 +800,19 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
     }
 
+    private fun sanitizeEntrySegment(rawSegment: String): String {
+        val cleaned = rawSegment
+            .replace(Regex("""[\u0000-\u001F\\:*?"<>|]"""), "_")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return "muc_giai_nen"
+        }
+        if (cleaned.length <= 180) return cleaned
+        val (stem, ext) = splitNameAndExt(cleaned)
+        val maxStemLen = (180 - ext.length).coerceAtLeast(16)
+        return stem.take(maxStemLen).trimEnd() + ext
+    }
+
     private fun nextAvailableFile(parent: File, rawName: String, isFolder: Boolean): File {
         var candidate = File(parent, rawName)
         if (!candidate.exists()) return candidate
@@ -826,28 +840,30 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         cleanEntryName: String,
         isDirectory: Boolean
     ): File? {
-        val parts = cleanEntryName.replace('\\', '/').trim('/').split('/').filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return null
+        val rawParts = cleanEntryName.replace('\\', '/').trim('/').split('/')
+            .filter { it.isNotEmpty() && it != "." }
+        if (rawParts.isEmpty() || rawParts.any { it == ".." }) return null
 
+        val safeParts = rawParts.map { sanitizeEntrySegment(it) }
         var curDir = baseDir
-        for (i in 0 until parts.lastIndex) {
-            val seg = parts[i]
+        for (i in 0 until safeParts.lastIndex) {
+            val seg = safeParts[i]
             val segFile = File(curDir, seg)
             curDir = when {
                 !segFile.exists() -> {
-                    segFile.mkdirs()
+                    if (!segFile.mkdirs() && !segFile.exists()) return null
                     segFile
                 }
                 segFile.isDirectory -> segFile
                 else -> {
                     val altDir = nextAvailableFile(curDir, seg, isFolder = true)
-                    altDir.mkdirs()
+                    if (!altDir.mkdirs() && !altDir.exists()) return null
                     altDir
                 }
             }
         }
 
-        val leafName = parts.last()
+        val leafName = safeParts.last()
         return if (isDirectory) {
             nextAvailableFile(curDir, leafName, isFolder = true)
         } else {
@@ -861,7 +877,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         return "wrong password" in lower ||
             "empty or null password" in lower ||
             "invalid aes" in lower ||
-            "password required" in lower
+            "password required" in lower ||
+            "incorrect password" in lower
     }
 
     private fun extractZipHeadersWithProgress(
@@ -942,6 +959,24 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             runCatching { if (outFile.exists()) outFile.delete() }
                             skippedErrorCount++
                             lastErrorMsg = "Tệp nén bị cắt cụt dữ liệu ở một số mục."
+                        } catch (ioe: IOException) {
+                            val ioLower = (ioe.message ?: "").lowercase(Locale.ROOT)
+                            if ("password" in ioLower || "aes" in ioLower || "decrypt" in ioLower) {
+                                runCatching { if (outFile.exists()) outFile.delete() }
+                                return ZipExtractOutcome(
+                                    extractedCount = extractedCount,
+                                    skippedErrorCount = skippedErrorCount + 1,
+                                    lastErrorMessage = "Mật khẩu giải nén không đúng.",
+                                    wrongPassword = true
+                                )
+                            }
+                            runCatching { if (outFile.exists()) outFile.delete() }
+                            skippedErrorCount++
+                            lastErrorMsg = if ("zlib" in ioLower) {
+                                "Luồng nén ZLIB bị thiếu dữ liệu ở một số mục."
+                            } else {
+                                fitDisplayText("Lỗi đọc/ghi mục ${outFile.name}: ${ioe.message ?: "lỗi I/O"}", 64)
+                            }
                         } catch (e: Exception) {
                             runCatching { if (outFile.exists()) outFile.delete() }
                             skippedErrorCount++
@@ -2404,10 +2439,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             val parentDir = File(uiState.currentPath())
             val existingNames = (parentDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
-            val baseSubName = archive.name.replace(
+            val rawBaseSubName = archive.name.replace(
                 Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
                 ""
             ) + "_giai_nen"
+            val baseSubName = sanitizeEntrySegment(rawBaseSubName)
             var finalSubName = baseSubName
             var subIdx = 1
             while (finalSubName.lowercase(Locale.ROOT) in existingNames) {
