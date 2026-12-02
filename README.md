@@ -1,6 +1,6 @@
 
 ## Ứng Dụng Quản Lý Tệp Cho Android
-  - dự án đang phát triển ** đã có bản beta dùng thử tương đối ổn định ** các tính năng mình sẽ cập nhật thêm 
+  - đã chạy ổn định và dự định sẽ cập nhật thêm tính năng cũng như sửa lỗi , có thể tải về sử dụng 
  ## Tình Trạng 
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
   - 27/11/2026 đã cập nhật bộ điều kiểm bộ nhớ máy và thẻ nhớ cho phép nén tệp zip , xoá , di chuyển ,loại bỏ giao diện đang dư thừa
