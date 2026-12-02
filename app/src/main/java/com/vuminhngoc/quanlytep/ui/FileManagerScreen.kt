@@ -585,38 +585,28 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Row(modifier = Modifier.padding(2.dp)) {
-                                IconButton(
-                                    onClick = { viewModel.goHistory(-1) },
-                                    enabled = state.canGoBack,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Outlined.ArrowBack,
-                                        contentDescription = "Quay lại",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { viewModel.goHistory(1) },
-                                    enabled = state.canGoForward,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Outlined.ArrowForward,
-                                        contentDescription = "Tiến tới",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                    Surface(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.canGoBack) { viewModel.goHistory(-1) },
+                        shape = CircleShape,
+                        color = if (state.canGoBack) colors.surface else colors.surface.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.canGoBack) colors.border else colors.border.copy(alpha = 0.4f)
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Quay lại",
+                                tint = if (state.canGoBack) colors.text else colors.textMuted.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
 
@@ -624,13 +614,38 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                         text = if (state.selectedIds.isNotEmpty()) {
                             "${items.size} mục • Đã chọn ${state.selectedIds.size}"
                         } else "${items.size} mục",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
                     )
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.canGoForward) { viewModel.goHistory(1) },
+                        shape = CircleShape,
+                        color = if (state.canGoForward) colors.surface else colors.surface.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.canGoForward) colors.border else colors.border.copy(alpha = 0.4f)
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = "Tiến tới",
+                                tint = if (state.canGoForward) colors.text else colors.textMuted.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
