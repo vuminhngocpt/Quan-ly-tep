@@ -20,6 +20,7 @@ import com.vuminhngoc.quanlytep.data.SmbRemoteSession
 import com.vuminhngoc.quanlytep.model.*
 import net.lingala.zip4j.ZipFile as Zip4jFile
 import net.lingala.zip4j.exception.ZipException
+import net.lingala.zip4j.model.FileHeader
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
@@ -32,6 +33,7 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -205,6 +207,13 @@ private data class ZipScanResult(
     val entries: List<ArchiveEntryItem>,
     val isEncrypted: Boolean,
     val errorMessage: String? = null
+)
+
+private data class ZipExtractOutcome(
+    val extractedCount: Int,
+    val skippedErrorCount: Int,
+    val lastErrorMessage: String? = null,
+    val wrongPassword: Boolean = false
 )
 
 class FileManagerViewModel(private val appContext: Context? = null) {
@@ -661,6 +670,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         )
     }
 
+    private fun isZipLikeName(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        return lower.endsWith(".zip") || lower.endsWith(".apk") || lower.endsWith(".xapk") || lower.endsWith(".apks")
+    }
+
     private fun resolveArchiveFile(item: FileNode): File? {
         val candidates = mutableListOf<File>()
         item.realFilePath?.takeIf { it.isNotBlank() }?.let { rawPath ->
@@ -712,7 +726,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     private fun scanZipFile(zipFile: File, maxEntries: Int = 1500): ZipScanResult {
         if (!zipFile.exists() || !zipFile.isFile) {
-            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp ZIP.")
+            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp ZIP/APK.")
         }
         val key = archiveCacheKey(zipFile)
         val cachedEntries = archiveEntriesCache[key]
@@ -739,7 +753,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     } else if (header.uncompressedSize >= 0L) {
                         formatSize(header.uncompressedSize)
                     } else {
-                        "Tệp ZIP"
+                        "Tệp nén"
                     }
                     result.add(
                         ArchiveEntryItem(
@@ -758,13 +772,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             ZipScanResult(
                 entries = result,
                 isEncrypted = hasEncryptedEntry,
-                errorMessage = if (result.isEmpty()) "Tệp ZIP trống hoặc không hợp lệ." else null
+                errorMessage = if (result.isEmpty()) "Tệp nén trống hoặc không hợp lệ." else null
             )
         } catch (ze: ZipException) {
             ZipScanResult(
                 entries = emptyList(),
                 isEncrypted = false,
-                errorMessage = fitDisplayText("Không đọc được ZIP: ${ze.message ?: "tệp hỏng"}", 68)
+                errorMessage = fitDisplayText("Không đọc được gói nén: ${ze.message ?: "tệp hỏng"}", 68)
             )
         } catch (e: Exception) {
             ZipScanResult(
@@ -773,6 +787,194 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 errorMessage = fitDisplayText("Lỗi đọc nén: ${e.message ?: e.javaClass.simpleName}", 68)
             )
         }
+    }
+
+    private fun splitNameAndExt(rawName: String): Pair<String, String> {
+        val match = Regex("""(\.tar\.gz|\.[^.]+)$""", RegexOption.IGNORE_CASE).find(rawName)
+        return if (match != null) {
+            val ext = match.value
+            rawName.removeSuffix(ext) to ext
+        } else {
+            rawName to ""
+        }
+    }
+
+    private fun nextAvailableFile(parent: File, rawName: String, isFolder: Boolean): File {
+        var candidate = File(parent, rawName)
+        if (!candidate.exists()) return candidate
+
+        if (isFolder) {
+            var idx = 1
+            while (true) {
+                val alt = File(parent, "$rawName ($idx)")
+                if (!alt.exists()) return alt
+                idx++
+            }
+        } else {
+            val (stem, ext) = splitNameAndExt(rawName)
+            var idx = 1
+            while (true) {
+                val alt = File(parent, "$stem ($idx)$ext")
+                if (!alt.exists()) return alt
+                idx++
+            }
+        }
+    }
+
+    private fun resolveUniqueArchiveOutputFile(
+        baseDir: File,
+        cleanEntryName: String,
+        isDirectory: Boolean
+    ): File? {
+        val parts = cleanEntryName.replace('\\', '/').trim('/').split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+
+        var curDir = baseDir
+        for (i in 0 until parts.lastIndex) {
+            val seg = parts[i]
+            val segFile = File(curDir, seg)
+            curDir = when {
+                !segFile.exists() -> {
+                    segFile.mkdirs()
+                    segFile
+                }
+                segFile.isDirectory -> segFile
+                else -> {
+                    val altDir = nextAvailableFile(curDir, seg, isFolder = true)
+                    altDir.mkdirs()
+                    altDir
+                }
+            }
+        }
+
+        val leafName = parts.last()
+        return if (isDirectory) {
+            nextAvailableFile(curDir, leafName, isFolder = true)
+        } else {
+            nextAvailableFile(curDir, leafName, isFolder = false)
+        }
+    }
+
+    private fun isWrongZipPasswordError(message: String?, type: ZipException.Type?): Boolean {
+        if (type == ZipException.Type.WRONG_PASSWORD) return true
+        val lower = (message ?: "").lowercase(Locale.ROOT)
+        return "wrong password" in lower ||
+            "empty or null password" in lower ||
+            "invalid aes" in lower ||
+            "password required" in lower
+    }
+
+    private fun extractZipHeadersWithProgress(
+        zf: Zip4jFile,
+        matchingHeaders: List<FileHeader>,
+        baseDir: File,
+        statusPrefix: String
+    ): ZipExtractOutcome {
+        var extractedCount = 0
+        var skippedErrorCount = 0
+        var lastErrorMsg: String? = null
+
+        val totalToExtract = matchingHeaders.size.coerceAtLeast(1)
+        val totalBytes = matchingHeaders.sumOf {
+            if (it.isDirectory) 0L else it.uncompressedSize.coerceAtLeast(0L)
+        }
+        var doneBytes = 0L
+        var lastPct = -1
+        val canonicalBase = baseDir.canonicalPath
+        val buf = ByteArray(65536)
+
+        matchingHeaders.forEachIndexed { idx, header ->
+            val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
+            val outFile = resolveUniqueArchiveOutputFile(baseDir, cleanEntryName, header.isDirectory)
+
+            if (outFile != null) {
+                val canonicalOut = outFile.canonicalPath
+                if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                    if (header.isDirectory) {
+                        if (outFile.mkdirs() || outFile.exists()) {
+                            extractedCount++
+                        } else {
+                            skippedErrorCount++
+                        }
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        var wroteOk = false
+                        try {
+                            zf.getInputStream(header).use { input ->
+                                BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        bos.write(buf, 0, n)
+                                        doneBytes += n
+                                        if (totalBytes > 0L) {
+                                            val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
+                                                .toInt()
+                                                .coerceIn(0, 99)
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                postProgress(pct / 100f, statusPrefix)
+                                            }
+                                        }
+                                    }
+                                    bos.flush()
+                                }
+                            }
+                            wroteOk = outFile.exists()
+                        } catch (ze: ZipException) {
+                            if (isWrongZipPasswordError(ze.message, ze.type)) {
+                                runCatching { if (outFile.exists()) outFile.delete() }
+                                return ZipExtractOutcome(
+                                    extractedCount = extractedCount,
+                                    skippedErrorCount = skippedErrorCount + 1,
+                                    lastErrorMessage = "Mật khẩu giải nén không đúng.",
+                                    wrongPassword = true
+                                )
+                            }
+                            runCatching { if (outFile.exists()) outFile.delete() }
+                            skippedErrorCount++
+                            lastErrorMsg = if ((ze.message ?: "").contains("ZLIB", ignoreCase = true)) {
+                                "Luồng nén ZLIB bị thiếu dữ liệu ở một số mục."
+                            } else {
+                                fitDisplayText("Lỗi luồng nén: ${ze.message ?: "tệp hỏng"}", 64)
+                            }
+                        } catch (_: EOFException) {
+                            runCatching { if (outFile.exists()) outFile.delete() }
+                            skippedErrorCount++
+                            lastErrorMsg = "Tệp nén bị cắt cụt dữ liệu ở một số mục."
+                        } catch (e: Exception) {
+                            runCatching { if (outFile.exists()) outFile.delete() }
+                            skippedErrorCount++
+                            lastErrorMsg = fitDisplayText(
+                                "Lỗi mục ${outFile.name}: ${e.message ?: e.javaClass.simpleName}",
+                                64
+                            )
+                        }
+
+                        if (wroteOk) {
+                            extractedCount++
+                        }
+                    }
+                }
+            }
+
+            if (totalBytes <= 0L) {
+                val pct = (((idx + 1).toFloat() / totalToExtract.toFloat()) * 100f)
+                    .toInt()
+                    .coerceIn(0, 99)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    postProgress(pct / 100f, statusPrefix)
+                }
+            }
+        }
+
+        return ZipExtractOutcome(
+            extractedCount = extractedCount,
+            skippedErrorCount = skippedErrorCount,
+            lastErrorMessage = lastErrorMsg,
+            wrongPassword = false
+        )
     }
 
     private fun scanSevenZFile(sevenZFile: File, password: String = "", maxEntries: Int = 1500): ZipScanResult {
@@ -894,31 +1096,38 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     selectedNames.any { sel: String -> cleanEntryName.startsWith("$sel/") }
                 if (!matchesSelection) continue
 
-                val outFile = File(baseDir, cleanEntryName)
-                val canonicalOut = outFile.canonicalPath
-                if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                        extractedCount++
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        archiveReader.getInputStream(entry).use { entryStream ->
-                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
-                                while (true) {
-                                    val n = entryStream.read(buf)
-                                    if (n <= 0) break
-                                    bos.write(buf, 0, n)
+                val outFile = resolveUniqueArchiveOutputFile(baseDir, cleanEntryName, entry.isDirectory)
+                if (outFile != null) {
+                    val canonicalOut = outFile.canonicalPath
+                    if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                            extractedCount++
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            runCatching {
+                                archiveReader.getInputStream(entry).use { entryStream ->
+                                    BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                        while (true) {
+                                            val n = entryStream.read(buf)
+                                            if (n <= 0) break
+                                            bos.write(buf, 0, n)
+                                        }
+                                        bos.flush()
+                                    }
                                 }
+                                extractedCount++
+                            }.onFailure {
+                                runCatching { if (outFile.exists()) outFile.delete() }
                             }
                         }
-                        extractedCount++
-                    }
-                    val ratio = (processedRawBytes.toFloat() / (totalFileBytes * 2f).coerceAtLeast(1f))
-                        .coerceIn(0.01f, 0.99f)
-                    val pct = (ratio * 100f).toInt()
-                    if (pct != lastReportedPct) {
-                        lastReportedPct = pct
-                        onProgress(ratio)
+                        val ratio = (processedRawBytes.toFloat() / (totalFileBytes * 2f).coerceAtLeast(1f))
+                            .coerceIn(0.01f, 0.99f)
+                        val pct = (ratio * 100f).toInt()
+                        if (pct != lastReportedPct) {
+                            lastReportedPct = pct
+                            onProgress(ratio)
+                        }
                     }
                 }
             }
@@ -1076,31 +1285,36 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     )
 
                 if (matchesSelection) {
-                    val outFile = File(baseDir, cleanEntryName)
-                    val canonicalOut = outFile.canonicalPath
-                    if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
-                        if (isDir) {
-                            outFile.mkdirs()
-                            extractedCount++
-                            skipBytesExact(stream, paddedBytes)
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            var left = size
-                            val buf = ByteArray(65536)
-                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
-                                while (left > 0L) {
-                                    val toRead = left.coerceAtMost(buf.size.toLong()).toInt()
-                                    val n = stream.read(buf, 0, toRead)
-                                    if (n <= 0) break
-                                    bos.write(buf, 0, n)
-                                    left -= n
+                    val outFile = resolveUniqueArchiveOutputFile(baseDir, cleanEntryName, isDir)
+                    if (outFile != null) {
+                        val canonicalOut = outFile.canonicalPath
+                        if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                            if (isDir) {
+                                outFile.mkdirs()
+                                extractedCount++
+                                skipBytesExact(stream, paddedBytes)
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                var left = size
+                                val buf = ByteArray(65536)
+                                BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                    while (left > 0L) {
+                                        val toRead = left.coerceAtMost(buf.size.toLong()).toInt()
+                                        val n = stream.read(buf, 0, toRead)
+                                        if (n <= 0) break
+                                        bos.write(buf, 0, n)
+                                        left -= n
+                                    }
+                                    bos.flush()
                                 }
+                                val remainder = paddedBytes - size
+                                if (remainder > 0L) skipBytesExact(stream, remainder)
+                                extractedCount++
                             }
-                            val remainder = paddedBytes - size
-                            if (remainder > 0L) skipBytesExact(stream, remainder)
-                            extractedCount++
+                            reportCurrentProgress()
+                        } else {
+                            skipBytesExact(stream, paddedBytes)
                         }
-                        reportCurrentProgress()
                     } else {
                         skipBytesExact(stream, paddedBytes)
                     }
@@ -1208,7 +1422,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 }
             }
             ItemKind.ARCHIVE -> {
-                val isZip = item.name.endsWith(".zip", ignoreCase = true)
+                val isZip = isZipLikeName(item.name)
                 val isSevenZ = item.name.endsWith(".7z", ignoreCase = true)
                 val isGzipTar = isTarGzipName(item.name)
                 val isTar = isGzipTar || item.name.endsWith(".tar", ignoreCase = true)
@@ -2147,12 +2361,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 showToast("Không tìm thấy tệp nén.")
                 return
             }
-            val isZip = archive.name.endsWith(".zip", ignoreCase = true)
+            val isZip = isZipLikeName(archive.name)
             val isSevenZ = archive.name.endsWith(".7z", ignoreCase = true)
             val isGzipTar = isTarGzipName(archive.name)
             val isTar = isGzipTar || archive.name.endsWith(".tar", ignoreCase = true)
             if (!isZip && !isSevenZ && !isTar) {
-                showToast("Hỗ trợ giải nén .zip, .7z, .tar, .tar.gz, .tgz.")
+                showToast("Hỗ trợ giải nén .zip, .apk, .7z, .tar, .tar.gz, .tgz.")
                 return
             }
 
@@ -2191,7 +2405,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val parentDir = File(uiState.currentPath())
             val existingNames = (parentDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
             val baseSubName = archive.name.replace(
-                Regex("""\.(tar\.gz|zip|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
+                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
                 ""
             ) + "_giai_nen"
             var finalSubName = baseSubName
@@ -2230,6 +2444,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             Thread {
                 var extractedCount = 0
+                var skippedErrorCount = 0
                 var errorReason: String? = null
                 var wrongPassword = false
 
@@ -2252,57 +2467,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                     )
                             }
 
-                            val totalToExtract = matchingHeaders.size.coerceAtLeast(1)
-                            val totalBytes = matchingHeaders.sumOf {
-                                if (it.isDirectory) 0L else it.uncompressedSize.coerceAtLeast(0L)
-                            }
-                            var doneBytes = 0L
-                            var lastPct = -1
-                            val canonicalBase = baseDir.canonicalPath
-                            val buf = ByteArray(65536)
-
-                            matchingHeaders.forEachIndexed { idx, header ->
-                                val cleanEntryName = header.fileName.replace('\\', '/').trim('/')
-                                val outFile = File(baseDir, cleanEntryName)
-                                val canonicalOut = outFile.canonicalPath
-                                if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
-                                    if (header.isDirectory) {
-                                        outFile.mkdirs()
-                                        extractedCount++
-                                    } else {
-                                        outFile.parentFile?.mkdirs()
-                                        zf.getInputStream(header).use { input ->
-                                            BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
-                                                while (true) {
-                                                    val n = input.read(buf)
-                                                    if (n <= 0) break
-                                                    bos.write(buf, 0, n)
-                                                    doneBytes += n
-                                                    if (totalBytes > 0L) {
-                                                        val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
-                                                            .toInt()
-                                                            .coerceIn(0, 99)
-                                                        if (pct != lastPct) {
-                                                            lastPct = pct
-                                                            postProgress(pct / 100f, statusPrefix)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        extractedCount++
-                                    }
-                                }
-                                if (totalBytes <= 0L) {
-                                    val pct = (((idx + 1).toFloat() / totalToExtract.toFloat()) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 99)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        postProgress(pct / 100f, statusPrefix)
-                                    }
-                                }
-                            }
+                            val outcome = extractZipHeadersWithProgress(
+                                zf = zf,
+                                matchingHeaders = matchingHeaders,
+                                baseDir = baseDir,
+                                statusPrefix = statusPrefix
+                            )
+                            extractedCount = outcome.extractedCount
+                            skippedErrorCount = outcome.skippedErrorCount
+                            wrongPassword = outcome.wrongPassword
+                            errorReason = outcome.lastErrorMessage
+                            !wrongPassword && extractedCount > 0
                         }
                         isSevenZ -> {
                             extractedCount = extractSevenZFileWithProgress(
@@ -2313,6 +2488,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 passwordInput = passwordInput,
                                 onProgress = { ratio -> postProgress(ratio, statusPrefix) }
                             )
+                            extractedCount > 0
                         }
                         else -> {
                             extractedCount = extractTarFileWithProgress(
@@ -2323,21 +2499,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 isGzip = isGzipTar,
                                 onProgress = { ratio -> postProgress(ratio, statusPrefix) }
                             )
+                            extractedCount > 0
                         }
                     }
-                    extractedCount > 0
                 } catch (ze: ZipException) {
-                    val msgLower = (ze.message ?: "").lowercase(Locale.ROOT)
-                    if (
-                        ze.type == ZipException.Type.WRONG_PASSWORD ||
-                        "wrong password" in msgLower ||
-                        "empty or null password" in msgLower ||
-                        "invalid aes" in msgLower
-                    ) {
+                    if (isWrongZipPasswordError(ze.message, ze.type)) {
                         wrongPassword = true
                         errorReason = "Mật khẩu giải nén không đúng."
+                    } else if ((ze.message ?: "").contains("ZLIB", ignoreCase = true)) {
+                        errorReason = "Luồng nén ZLIB bị thiếu dữ liệu hoặc tệp hỏng."
                     } else {
-                        errorReason = fitDisplayText("Lỗi ZIP: ${ze.message ?: "tệp hỏng"}", 68)
+                        errorReason = fitDisplayText("Lỗi nén: ${ze.message ?: "tệp hỏng"}", 68)
                     }
                     false
                 } catch (_: PasswordRequiredException) {
@@ -2358,12 +2530,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     false
                 }
 
-                if (!ok && intoSubfolder && extractedCount == 0) {
+                if (intoSubfolder && extractedCount == 0 && !wrongPassword) {
                     runCatching { if (baseDir.exists()) baseDir.deleteRecursively() }
                 }
 
                 val shortSub = fitDisplayText(finalSubName, 20)
                 val resultMsg = when {
+                    wrongPassword -> errorReason ?: "Mật khẩu giải nén không đúng."
+                    extractedCount > 0 && skippedErrorCount > 0 && intoSubfolder ->
+                        "Đã giải nén $extractedCount mục vào \"$shortSub\" (bỏ qua $skippedErrorCount mục lỗi)."
+                    extractedCount > 0 && skippedErrorCount > 0 ->
+                        "Đã giải nén $extractedCount mục (bỏ qua $skippedErrorCount mục lỗi)."
                     ok && intoSubfolder -> "Đã giải nén $extractedCount mục vào \"$shortSub\" (100%)."
                     ok -> "Đã giải nén $extractedCount mục (100%)."
                     errorReason != null -> errorReason
@@ -2393,7 +2570,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             operationLabel = null,
                             toastMessage = fitDisplayText(resultMsg, 76)
                         )
-                        if (ok) {
+                        if (extractedCount > 0) {
                             refreshRealStorageMetadata(targetSource)
                         }
                     }
@@ -2415,7 +2592,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         if (intoSubfolder) {
             val baseName = archive.name.replace(
-                Regex("""\.(tar\.gz|zip|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
+                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
                 ""
             ) + "_giai_nen"
             val folderName = deduplicateName(baseName, true, currentList)
