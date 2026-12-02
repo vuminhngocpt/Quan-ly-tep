@@ -1,6 +1,11 @@
 
 ## Ứng Dụng Quản Lý Tệp Cho Android
-  - đã chạy ổn định và dự định sẽ cập nhật thêm tính năng cũng như sửa lỗi , có thể tải về sử dụng 
+  - đã chạy ổn định và dự định sẽ cập nhật thêm tính năng cũng như sửa lỗi , có thể tải về sử dụng
+ 
+## Yêu Cầu Hệ Thống 
+
+ - Android 8+ , Ram 2GB 
+
  ## Tình Trạng 
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
   - 27/11/2026 đã cập nhật bộ điều kiểm bộ nhớ máy và thẻ nhớ cho phép nén tệp zip , xoá , di chuyển ,loại bỏ giao diện đang dư thừa
