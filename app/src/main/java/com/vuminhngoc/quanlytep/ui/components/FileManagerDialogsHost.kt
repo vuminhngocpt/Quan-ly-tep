@@ -98,6 +98,11 @@ private data class EpubExtractOutput(
     val error: String?
 )
 
+private data class ApkEntriesLoadOutput(
+    val entries: List<ArchiveEntryItem>,
+    val error: String?
+)
+
 @Composable
 fun FileManagerDialogsHost(
     state: FileManagerUiState,
@@ -214,6 +219,7 @@ fun FileManagerDialogsHost(
     state.archiveModalTarget?.let { target ->
         ArchiveViewerDialog(
             archive = target,
+            currentPath = currentPath,
             requiresPassword = state.archiveRequiresPassword,
             password = state.archivePassword,
             errorMessage = state.archiveErrorMessage,
@@ -227,6 +233,7 @@ fun FileManagerDialogsHost(
                     passwordInput = pwd
                 )
             },
+            onToast = { viewModel.showToast(it) },
             onDismiss = { viewModel.closeArchiveModal() }
         )
     }
@@ -309,6 +316,125 @@ fun FileManagerDialogsHost(
             onRestoreDemoData = { viewModel.restoreDemoData() },
             onDismiss = { viewModel.setShowSettings(false) }
         )
+    }
+}
+
+private fun openArchiveInputStream(
+    context: Context,
+    archive: FileNode,
+    currentPath: String
+): InputStream? {
+    val raw = archive.realFilePath?.trim().orEmpty()
+    if (raw.startsWith("content://")) {
+        return runCatching {
+            context.contentResolver.openInputStream(Uri.parse(raw))
+        }.getOrNull()
+    }
+    val file = findLocalFile(archive, currentPath) ?: return null
+    return runCatching { file.inputStream() }.getOrNull()
+}
+
+private fun readApkEntriesSync(inputStream: InputStream): ApkEntriesLoadOutput {
+    return try {
+        val list = mutableListOf<ArchiveEntryItem>()
+        ZipInputStream(inputStream.buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val cleanName = entry.name.trimEnd('/')
+                if (cleanName.isNotEmpty()) {
+                    val sizeLabel = if (entry.isDirectory) {
+                        "Thư mục"
+                    } else if (entry.size >= 0L) {
+                        formatSize(entry.size)
+                    } else {
+                        "—"
+                    }
+                    list.add(
+                        ArchiveEntryItem(
+                            name = entry.name,
+                            size = sizeLabel,
+                            isFolder = entry.isDirectory
+                        )
+                    )
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        ApkEntriesLoadOutput(
+            entries = list.sortedBy { it.name.lowercase() },
+            error = null
+        )
+    } catch (e: Exception) {
+        ApkEntriesLoadOutput(
+            entries = emptyList(),
+            error = e.localizedMessage ?: "Không thể đọc cấu trúc tệp APK."
+        )
+    }
+}
+
+private fun resolveApkOutputBaseDir(
+    context: Context,
+    archive: FileNode,
+    currentPath: String
+): File {
+    val localFile = findLocalFile(archive, currentPath)
+    if (localFile != null && localFile.parentFile != null && localFile.parentFile!!.canWrite()) {
+        return localFile.parentFile!!
+    }
+    if (currentPath.isNotBlank() && !currentPath.startsWith("content://")) {
+        val dir = File(currentPath)
+        if (dir.exists() && dir.canWrite()) return dir
+    }
+    val downloadDir = File("/storage/emulated/0/Download")
+    if (downloadDir.exists() && downloadDir.canWrite()) return downloadDir
+    return File(context.getExternalFilesDir(null) ?: context.filesDir, "ExtractedApk").apply { mkdirs() }
+}
+
+private fun extractApkSync(
+    inputStream: InputStream,
+    baseOutDir: File,
+    archiveName: String,
+    intoSubfolder: Boolean,
+    selectedNames: Set<String>?
+): Result<Pair<File, Int>> {
+    return runCatching {
+        val stem = archiveName
+            .substringBeforeLast('.')
+            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+            .ifBlank { "app_apk" }
+        val destination = if (intoSubfolder) {
+            File(baseOutDir, "${stem}_extracted")
+        } else {
+            baseOutDir
+        }
+        destination.mkdirs()
+        val canonicalDest = destination.canonicalFile
+        var count = 0
+
+        ZipInputStream(inputStream.buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val shouldExtract = selectedNames == null || entry.name in selectedNames
+                if (shouldExtract) {
+                    val target = File(canonicalDest, entry.name).canonicalFile
+                    if (target.path.startsWith(canonicalDest.path + File.separator) || target.path == canonicalDest.path) {
+                        if (entry.isDirectory) {
+                            target.mkdirs()
+                        } else {
+                            target.parentFile?.mkdirs()
+                            target.outputStream().buffered().use { out ->
+                                zis.copyTo(out)
+                            }
+                            count++
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        destination to count
     }
 }
 
@@ -2182,48 +2308,131 @@ private fun DocumentViewerDialog(
 @Composable
 private fun ArchiveViewerDialog(
     archive: FileNode,
+    currentPath: String,
     requiresPassword: Boolean,
     password: String,
     errorMessage: String?,
     onPasswordChange: (String) -> Unit,
     onExtract: (List<ArchiveEntryItem>, Boolean, Boolean, String) -> Unit,
+    onToast: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val colors = LocalExtendedColors.current
-    val entries = remember(archive.id, archive.archiveEntries) {
-        archive.archiveEntries ?: emptyList()
+    val scope = rememberCoroutineScope()
+    val isApk = remember(archive.name) {
+        getExtension(archive.name).equals("apk", ignoreCase = true)
     }
+
+    var loadedEntries by remember(archive.id, archive.archiveEntries) {
+        mutableStateOf(archive.archiveEntries ?: emptyList())
+    }
+    var loadingEntries by remember(archive.id, isApk) {
+        mutableStateOf(isApk && archive.archiveEntries.isNullOrEmpty())
+    }
+    var localLoadError by remember(archive.id) { mutableStateOf<String?>(null) }
+    var extractingApk by remember(archive.id) { mutableStateOf(false) }
+
+    LaunchedEffect(archive.id, currentPath, isApk) {
+        if (isApk && archive.archiveEntries.isNullOrEmpty()) {
+            loadingEntries = true
+            localLoadError = null
+            val res = withContext(Dispatchers.IO) {
+                val stream = openArchiveInputStream(context, archive, currentPath)
+                if (stream == null) {
+                    ApkEntriesLoadOutput(
+                        entries = emptyList(),
+                        error = "Không thể mở tệp APK để đọc danh sách mục."
+                    )
+                } else {
+                    stream.use { readApkEntriesSync(it) }
+                }
+            }
+            loadedEntries = res.entries
+            localLoadError = res.error
+            loadingEntries = false
+        }
+    }
+
     var filterText by remember { mutableStateOf("") }
     var intoSubfolder by remember { mutableStateOf(true) }
     var showPassword by remember { mutableStateOf(false) }
-    var selectedNames by remember(archive.id, entries) {
-        mutableStateOf(entries.map { it.name }.toSet())
+    var selectedNames by remember(archive.id, loadedEntries) {
+        mutableStateOf(loadedEntries.map { it.name }.toSet())
     }
 
     val showPasswordField = requiresPassword ||
         password.isNotEmpty() ||
         (errorMessage?.contains("mật khẩu", ignoreCase = true) == true)
 
-    val shown = entries.filter { filterText.isBlank() || it.name.contains(filterText, ignoreCase = true) }
+    val shown = loadedEntries.filter { filterText.isBlank() || it.name.contains(filterText, ignoreCase = true) }
+
+    fun handleExtractAction(extractAll: Boolean) {
+        val chosenEntries = if (extractAll) {
+            loadedEntries
+        } else {
+            loadedEntries.filter { it.name in selectedNames }
+        }
+
+        if (isApk) {
+            if (!extractAll && chosenEntries.isEmpty()) {
+                onToast("Vui lòng chọn ít nhất một mục để giải nén.")
+                return
+            }
+            extractingApk = true
+            localLoadError = null
+            scope.launch {
+                val baseDir = withContext(Dispatchers.IO) {
+                    resolveApkOutputBaseDir(context, archive, currentPath)
+                }
+                val extractResult = withContext(Dispatchers.IO) {
+                    val stream = openArchiveInputStream(context, archive, currentPath)
+                    if (stream == null) {
+                        Result.failure(IllegalStateException("Không tìm thấy luồng dữ liệu của tệp APK."))
+                    } else {
+                        stream.use {
+                            extractApkSync(
+                                inputStream = it,
+                                baseOutDir = baseDir,
+                                archiveName = archive.name,
+                                intoSubfolder = intoSubfolder,
+                                selectedNames = if (extractAll) null else selectedNames
+                            )
+                        }
+                    }
+                }
+                extractingApk = false
+                extractResult.fold(
+                    onSuccess = { (outFolder, count) ->
+                        onToast("Đã giải nén $count mục từ ${archive.name} -> ${outFolder.name}")
+                        onExtract(chosenEntries, intoSubfolder, extractAll, password)
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: "Giải nén tệp APK thất bại."
+                        localLoadError = msg
+                        onToast(msg)
+                    }
+                )
+            }
+        } else {
+            onExtract(chosenEntries, intoSubfolder, extractAll, password)
+        }
+    }
 
     BaseModalCard(
         title = archive.name,
-        subtitle = "Tệp nén • ${entries.size} mục • ${archive.size}${if (requiresPassword) " • Có mật khẩu" else ""}",
+        subtitle = "${if (isApk) "Gói APK" else "Tệp nén"} • ${loadedEntries.size} mục • ${archive.size}${if (requiresPassword) " • Có mật khẩu" else ""}",
         onDismiss = onDismiss,
         footer = {
             OutlinedButton(
-                onClick = {
-                    onExtract(entries.filter { it.name in selectedNames }, intoSubfolder, false, password)
-                },
-                enabled = entries.isNotEmpty()
+                onClick = { handleExtractAction(extractAll = false) },
+                enabled = !loadingEntries && !extractingApk && loadedEntries.isNotEmpty()
             ) { Text("Giải nén mục chọn") }
             Spacer(Modifier.width(6.dp))
             Button(
-                onClick = {
-                    onExtract(entries, intoSubfolder, true, password)
-                },
-                enabled = entries.isNotEmpty() || showPasswordField
-            ) { Text("Giải nén tất cả") }
+                onClick = { handleExtractAction(extractAll = true) },
+                enabled = !loadingEntries && !extractingApk && (loadedEntries.isNotEmpty() || showPasswordField)
+            ) { Text(if (extractingApk) "Đang giải nén..." else "Giải nén tất cả") }
         }
     ) {
         if (showPasswordField) {
@@ -2250,9 +2459,10 @@ private fun ArchiveViewerDialog(
             )
         }
 
-        if (!errorMessage.isNullOrBlank()) {
+        val effectiveError = errorMessage ?: localLoadError
+        if (!effectiveError.isNullOrBlank()) {
             Text(
-                text = errorMessage,
+                text = effectiveError,
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.error
             )
@@ -2261,7 +2471,7 @@ private fun ArchiveViewerDialog(
         OutlinedTextField(
             value = filterText,
             onValueChange = { filterText = it },
-            placeholder = { Text("Lọc mục bên trong tệp nén...") },
+            placeholder = { Text("Lọc mục bên trong ${if (isApk) "APK" else "tệp nén"}...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -2273,27 +2483,42 @@ private fun ArchiveViewerDialog(
             Text("Giải nén vào thư mục con riêng", fontSize = 12.5.sp)
             Switch(checked = intoSubfolder, onCheckedChange = { intoSubfolder = it })
         }
-        shown.forEach { entry ->
+
+        if (loadingEntries) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        selectedNames = if (entry.name in selectedNames) selectedNames - entry.name else selectedNames + entry.name
-                    }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Checkbox(
-                        checked = entry.name in selectedNames,
-                        onCheckedChange = {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Đang đọc cấu trúc tệp APK...", fontSize = 12.5.sp, color = colors.textSecondary)
+            }
+        } else {
+            shown.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
                             selectedNames = if (entry.name in selectedNames) selectedNames - entry.name else selectedNames + entry.name
                         }
-                    )
-                    Text(entry.name, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Checkbox(
+                            checked = entry.name in selectedNames,
+                            onCheckedChange = {
+                                selectedNames = if (entry.name in selectedNames) selectedNames - entry.name else selectedNames + entry.name
+                            }
+                        )
+                        Text(entry.name, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(entry.size, fontSize = 11.5.sp, color = colors.textSecondary)
                 }
-                Text(entry.size, fontSize = 11.5.sp, color = colors.textSecondary)
             }
         }
     }
