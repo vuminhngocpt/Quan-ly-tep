@@ -5,9 +5,13 @@
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
   - 27/11/2026 đã cập nhật bộ điều kiểm bộ nhớ máy và thẻ nhớ cho phép nén tệp zip , xoá , di chuyển ,loại bỏ giao diện đang dư thừa
   - 28/11/2026 cập nhật bộ điều khiển usb otg cho phép đọc giữ liệu bộ nhớ usb otg
+
   - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok , cập nhật trình xem ảnh , cập nhật mật khẩu cho tệp zip,cập nhật icon ứng dụng ảnh chữa cháy thôi dow mạng về tui lười vẽ , cập nhật xem video mp4 
-  - 30/11/2026 cập phật thêm nút thoát ứng dụng , NAS , FTP , sửa lỗi ổn định hệ thống , khắc phục tạo tệp txt không thành công ,cập nhật đọc tệp pdf 
-  - 01/12/2026 cập nhật đọc tệp pdf chế độ đỡ mỏi mắt ,cho phép xem toàn màn hình nếu tệp pdf hỗ trợ , cập nhật cho phép chỉnh sửa tệp txt , cập nhật tên bộ nhớ chính xác , sửa lỗi ổn định hệ thống,cập nhật trình xem xml
+
+  - 30/11/2026 cập phật thêm nút thoát ứng dụng , NAS , FTP , sửa lỗi ổn định hệ thống , khắc phục tạo tệp txt không thành công ,cập nhật đọc tệp pdf
+ 
+- 01/12/2026 cập nhật đọc tệp pdf chế độ đỡ mỏi mắt ,cho phép xem toàn màn hình nếu tệp pdf hỗ trợ , cập nhật cho phép chỉnh sửa tệp txt , cập nhật tên bộ nhớ chính xác , sửa lỗi ổn định hệ thống,cập nhật trình xem xml
+
   -02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy , sửa nút quay về và tiến lên to và rõ ràng dễ bấm hơn ...
 
  ## Tải Về 
