@@ -366,9 +366,7 @@ private fun resolveUriForExternalApp(
     val authority = "${context.packageName}.fileprovider"
     return runCatching {
         FileProvider.getUriForFile(context, authority, targetFile)
-    }.getOrElse {
-        Uri.fromFile(targetFile)
-    }
+    }.getOrNull()
 }
 
 private fun openItemWithExternalApp(
@@ -388,7 +386,7 @@ private fun openItemWithExternalApp(
         currentPath = currentPath
     )
     if (uri == null) {
-        onToast("Không tìm thấy tệp trên bộ nhớ máy.")
+        onToast("Không tạo được URI chia sẻ (kiểm tra FileProvider & đường dẫn tệp).")
         return
     }
 
@@ -396,23 +394,21 @@ private fun openItemWithExternalApp(
     val viewIntent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mimeType)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (uri.scheme == "file") {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
     }
-    val chooserIntent = Intent.createChooser(viewIntent, "Mở \"${item.name}\" bằng").apply {
+    val allAppsIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "*/*")
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    val chooserIntent = Intent.createChooser(viewIntent, "Mở \"${item.name}\" bằng").apply {
+        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(allAppsIntent))
     }
 
     try {
         context.startActivity(chooserIntent)
     } catch (_: ActivityNotFoundException) {
         try {
-            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "*/*")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(fallbackIntent, "Mở \"${item.name}\" bằng"))
+            context.startActivity(Intent.createChooser(allAppsIntent, "Mở \"${item.name}\" bằng"))
         } catch (_: ActivityNotFoundException) {
             onToast("Không có ứng dụng nào trong máy hỗ trợ mở tệp này.")
         } catch (e: Exception) {
@@ -436,6 +432,16 @@ private fun findLocalFile(node: FileNode, currentPath: String): File? {
     }
     if (currentPath.isNotBlank()) {
         candidates.add(File(currentPath, node.name))
+    }
+    val commonDirs = listOf(
+        "/storage/emulated/0/Download",
+        "/storage/emulated/0/DCIM/Screenshots",
+        "/storage/emulated/0/DCIM/Camera",
+        "/storage/emulated/0/Documents",
+        "/storage/emulated/0"
+    )
+    for (dir in commonDirs) {
+        candidates.add(File(dir, node.name))
     }
     for (file in candidates) {
         if (file.exists() && file.isFile) {
