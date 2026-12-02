@@ -108,6 +108,7 @@ fun FileManagerDialogsHost(
     state.longPressTarget?.let { target ->
         LongPressQuickDialog(
             item = target,
+            source = state.source,
             currentPath = currentPath,
             selectedCount = state.selectedIds.size,
             hasClipboard = state.clipboard != null,
@@ -342,9 +343,22 @@ private fun resolveUriForExternalApp(
     item: FileNode,
     currentPath: String = ""
 ): Uri? {
+    val authority = "${context.packageName}.fileprovider"
     val raw = item.realFilePath?.trim().orEmpty()
+
     if (raw.startsWith("content://")) {
-        return Uri.parse(raw)
+        val parsed = Uri.parse(raw)
+        val directFileUri = runCatching {
+            context.contentResolver.openInputStream(parsed)?.use { input ->
+                val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+                    .ifBlank { "shared_file" }
+                val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
+                val cachedCopy = File(shareDir, safeName)
+                cachedCopy.outputStream().use { output -> input.copyTo(output) }
+                FileProvider.getUriForFile(context, authority, cachedCopy)
+            }
+        }.getOrNull()
+        return directFileUri ?: parsed
     }
 
     val existingFile = findLocalFile(item, currentPath)
@@ -363,9 +377,20 @@ private fun resolveUriForExternalApp(
 
     if (!targetFile.exists() || !targetFile.isFile) return null
 
-    val authority = "${context.packageName}.fileprovider"
-    return runCatching {
+    val directUri = runCatching {
         FileProvider.getUriForFile(context, authority, targetFile)
+    }.getOrNull()
+    if (directUri != null) return directUri
+
+    val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        .ifBlank { "shared_file" }
+    val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
+    val cachedCopy = File(shareDir, safeName)
+    return runCatching {
+        targetFile.inputStream().use { input ->
+            cachedCopy.outputStream().use { output -> input.copyTo(output) }
+        }
+        FileProvider.getUriForFile(context, authority, cachedCopy)
     }.getOrNull()
 }
 
@@ -386,7 +411,7 @@ private fun openItemWithExternalApp(
         currentPath = currentPath
     )
     if (uri == null) {
-        onToast("Không tạo được URI chia sẻ (kiểm tra FileProvider & đường dẫn tệp).")
+        onToast("Không tìm thấy tệp trên bộ nhớ hoặc không tạo được URI chia sẻ.")
         return
     }
 
@@ -420,8 +445,9 @@ private fun openItemWithExternalApp(
 }
 
 private fun findLocalFile(node: FileNode, currentPath: String): File? {
-    val candidates = mutableListOf<File>()
+    val candidates = linkedSetOf<File>()
     val rawPath = node.realFilePath?.trim().orEmpty()
+
     if (rawPath.isNotEmpty() && !rawPath.startsWith("content://")) {
         candidates.add(File(rawPath))
         if (rawPath.startsWith("/sdcard/")) {
@@ -430,9 +456,30 @@ private fun findLocalFile(node: FileNode, currentPath: String): File? {
             candidates.add(File(rawPath.replaceFirst("/storage/emulated/0/", "/sdcard/")))
         }
     }
-    if (currentPath.isNotBlank()) {
+
+    if (currentPath.isNotBlank() && !currentPath.startsWith("content://")) {
         candidates.add(File(currentPath, node.name))
     }
+
+    val mountRoots = listOf(File("/storage"), File("/mnt/media_rw"), File("/mnt"))
+    for (root in mountRoots) {
+        if (root.exists() && root.isDirectory) {
+            root.listFiles()?.forEach { vol ->
+                if (vol.isDirectory && vol.name !in setOf("emulated", "self", "runtime", "asec", "obb")) {
+                    candidates.add(File(vol, node.name))
+                    candidates.add(File(File(vol, "Download"), node.name))
+                    candidates.add(File(File(vol, "DCIM"), node.name))
+                    candidates.add(File(File(vol, "Documents"), node.name))
+                    vol.listFiles()?.take(30)?.forEach { sub ->
+                        if (sub.isDirectory) {
+                            candidates.add(File(sub, node.name))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val commonDirs = listOf(
         "/storage/emulated/0/Download",
         "/storage/emulated/0/DCIM/Screenshots",
@@ -443,12 +490,10 @@ private fun findLocalFile(node: FileNode, currentPath: String): File? {
     for (dir in commonDirs) {
         candidates.add(File(dir, node.name))
     }
-    for (file in candidates) {
-        if (file.exists() && file.isFile) {
-            return file
-        }
+
+    return candidates.firstOrNull { file ->
+        runCatching { file.exists() && file.isFile }.getOrDefault(false)
     }
-    return null
 }
 
 private fun parsePdfPageHint(text: String?): Int? {
@@ -1455,6 +1500,7 @@ private fun BaseModalCard(
 @Composable
 private fun LongPressQuickDialog(
     item: FileNode,
+    source: StorageSource,
     currentPath: String,
     selectedCount: Int,
     hasClipboard: Boolean,
@@ -1471,7 +1517,7 @@ private fun LongPressQuickDialog(
 ) {
     val context = LocalContext.current
     val colors = LocalExtendedColors.current
-    val sub = "${item.detectKind().name}${if (item.size.isNotBlank()) " • ${item.size}" else ""} • Đã chọn $selectedCount mục"
+    val sub = "${source.label} • ${item.detectKind().name}${if (item.size.isNotBlank()) " • ${item.size}" else ""} • Đã chọn $selectedCount mục"
 
     BaseModalCard(
         title = item.name,
