@@ -752,7 +752,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val key = archiveCacheKey(sevenZFile)
         val cachedEntries = archiveEntriesCache[key]
         val cachedEncrypted = archiveEncryptedCache[key]
-        if (cachedEntries != null && cachedEncrypted != null && (!cachedEncrypted || password.isEmpty())) {
+        if (password.isEmpty() && cachedEntries != null && cachedEncrypted != null && !cachedEncrypted) {
             return ZipScanResult(cachedEntries, cachedEncrypted)
         }
 
@@ -768,6 +768,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             szf.use { archiveReader ->
                 while (true) {
                     val entry = archiveReader.nextEntry ?: break
+                    if (entry.hasStream().not() && !entry.isDirectory) {
+                        hasEncryptedEntry = true
+                    }
                     if (result.size >= maxEntries) continue
                     val cleanName = entry.name.orEmpty().replace('\\', '/').trim('/')
                     if (cleanName.isNotEmpty()) {
@@ -799,7 +802,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 errorMessage = if (result.isEmpty()) "Tệp 7Z trống." else null
             )
         } catch (_: PasswordRequiredException) {
-            hasEncryptedCacheAndFlag(key, true)
+            archiveEncryptedCache[key] = true
             ZipScanResult(
                 entries = emptyList(),
                 isEncrypted = true,
@@ -809,7 +812,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
             val looksEncrypted = "password" in msgLower || "encrypted" in msgLower || "aes" in msgLower
             if (looksEncrypted) {
-                hasEncryptedCacheAndFlag(key, true)
+                archiveEncryptedCache[key] = true
                 ZipScanResult(
                     entries = emptyList(),
                     isEncrypted = true,
@@ -823,10 +826,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 )
             }
         }
-    }
-
-    private fun hasEncryptedCacheAndFlag(key: String, encrypted: Boolean) {
-        archiveEncryptedCache[key] = encrypted
     }
 
     private fun extractSevenZFileWithProgress(
@@ -849,24 +848,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         szf.use { archiveReader ->
-            val allEntries: List<SevenZArchiveEntry> = archiveReader.entries.toList()
-            val matchingEntries = allEntries.filter { entry: SevenZArchiveEntry ->
-                val cleanEntryName = entry.name.orEmpty().replace('\\', '/').trim('/')
-                cleanEntryName.isNotEmpty() && (
-                    extractAll ||
-                        cleanEntryName in selectedNames ||
-                        selectedNames.any { sel: String -> cleanEntryName.startsWith("$sel/") }
-                    )
-            }
-            val totalEntries = matchingEntries.size.coerceAtLeast(1)
-            val totalBytes = matchingEntries.sumOf { entry: SevenZArchiveEntry ->
-                if (entry.isDirectory) 0L else entry.size.coerceAtLeast(0L)
-            }
-            var doneBytes = 0L
+            val totalFileBytes = sevenZFile.length().coerceAtLeast(1L)
+            var processedRawBytes = 0L
 
             while (true) {
                 val entry: SevenZArchiveEntry = archiveReader.nextEntry ?: break
                 val cleanEntryName = entry.name.orEmpty().replace('\\', '/').trim('/')
+                if (!entry.isDirectory && entry.size > 0L) {
+                    processedRawBytes += entry.size
+                }
                 if (cleanEntryName.isEmpty()) continue
 
                 val matchesSelection = extractAll ||
@@ -888,29 +878,17 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                     val n = entryStream.read(buf)
                                     if (n <= 0) break
                                     bos.write(buf, 0, n)
-                                    doneBytes += n
-                                    if (totalBytes > 0L) {
-                                        val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
-                                            .toInt()
-                                            .coerceIn(0, 99)
-                                        if (pct != lastReportedPct) {
-                                            lastReportedPct = pct
-                                            onProgress(pct / 100f)
-                                        }
-                                    }
                                 }
                             }
                         }
                         extractedCount++
                     }
-                    if (totalBytes <= 0L) {
-                        val pct = ((extractedCount.toFloat() / totalEntries.toFloat()) * 100f)
-                            .toInt()
-                            .coerceIn(0, 99)
-                        if (pct != lastReportedPct) {
-                            lastReportedPct = pct
-                            onProgress(pct / 100f)
-                        }
+                    val ratio = (processedRawBytes.toFloat() / (totalFileBytes * 2f).coerceAtLeast(1f))
+                        .coerceIn(0.01f, 0.99f)
+                    val pct = (ratio * 100f).toInt()
+                    if (pct != lastReportedPct) {
+                        lastReportedPct = pct
+                        onProgress(ratio)
                     }
                 }
             }
@@ -2504,12 +2482,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         zos.putNextEntry(ZipEntry(dirName))
                         zos.closeEntry()
                         doneEntries++
-                        val ratio = if (totalBytes > 0L) {
-                            doneBytes.toFloat() / totalBytes.toFloat()
-                        } else {
-                            doneEntries.toFloat() / totalEntries.toFloat()
-                        }
-                        reportInner(ratio)
                     } else {
                         zos.putNextEntry(ZipEntry(entryName))
                         BufferedInputStream(FileInputStream(srcFile), 65536).use { bis ->
@@ -2529,6 +2501,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         zos.closeEntry()
                         doneEntries++
                     }
+                    val ratio = if (totalBytes > 0L) {
+                        doneBytes.toFloat() / totalBytes.toFloat()
+                    } else {
+                        doneEntries.toFloat() / totalEntries.toFloat()
+                    }
+                    reportInner(ratio)
                 }
             }
         } else {
