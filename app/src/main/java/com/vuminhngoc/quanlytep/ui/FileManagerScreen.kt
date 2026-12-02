@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -620,7 +619,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 14.dp),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 76.dp),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 72.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(items, key = { it.id }) { item ->
@@ -644,7 +643,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 14.dp),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 76.dp),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 72.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -669,7 +668,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 74.dp),
+                        .padding(bottom = 68.dp),
                     shape = CircleShape,
                     color = colors.surface3,
                     border = BorderStroke(1.dp, colors.borderStrong)
@@ -695,7 +694,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
             ) {
                 Surface(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .clickable(enabled = state.canGoBack) { viewModel.goHistory(-1) },
                     shape = CircleShape,
@@ -710,7 +709,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "Quay lại",
                             tint = if (state.canGoBack) colors.text else colors.textMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -730,27 +729,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                         .padding(horizontal = 8.dp)
                 )
 
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = state.canGoForward) { viewModel.goHistory(1) },
-                    shape = CircleShape,
-                    color = if (state.canGoForward) colors.surface else colors.surface.copy(alpha = 0.45f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.canGoForward) colors.border else colors.border.copy(alpha = 0.4f)
-                    )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                            contentDescription = "Tiến tới",
-                            tint = if (state.canGoForward) colors.text else colors.textMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                Spacer(modifier = Modifier.size(40.dp))
             }
         }
     }
