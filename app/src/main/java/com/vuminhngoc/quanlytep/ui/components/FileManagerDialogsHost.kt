@@ -75,6 +75,8 @@ import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -128,34 +130,22 @@ fun FileManagerDialogsHost(
             onExtractApk = if (isApkFile) {
                 {
                     viewModel.dismissLongPressSheet()
-                    viewModel.showToast("Đang giải nén ${target.name}...")
                     scope.launch {
-                        val baseDir = withContext(Dispatchers.IO) {
-                            resolveApkOutputBaseDir(context, target, currentPath)
-                        }
-                        val extractResult = withContext(Dispatchers.IO) {
-                            val stream = openArchiveInputStream(context, target, currentPath)
-                            if (stream == null) {
-                                Result.failure(IllegalStateException("Không tìm thấy luồng dữ liệu của tệp APK."))
-                            } else {
-                                stream.use {
-                                    extractApkSync(
-                                        inputStream = it,
-                                        baseOutDir = baseDir,
-                                        archiveName = target.name,
-                                        intoSubfolder = true,
-                                        selectedNames = null
-                                    )
-                                }
-                            }
-                        }
-                        extractResult.fold(
-                            onSuccess = { (outFolder, count) ->
-                                viewModel.refreshRealStorageMetadata(state.source)
-                                viewModel.showToast("Đã giải nén $count mục vào thư mục ${outFolder.name}")
+                        runApkExtractionWithProgress(
+                            context = context,
+                            archive = target,
+                            currentPath = currentPath,
+                            intoSubfolder = true,
+                            selectedNames = null,
+                            onProgress = { ratio, label ->
+                                viewModel.updateOperationProgress(ratio, label)
                             },
-                            onFailure = { err ->
-                                viewModel.showToast(err.localizedMessage ?: "Giải nén tệp APK thất bại.")
+                            onFinish = { message, refresh ->
+                                viewModel.clearOperationProgress()
+                                if (refresh) {
+                                    viewModel.refreshRealStorageMetadata(state.source)
+                                }
+                                viewModel.showToast(message)
                             }
                         )
                     }
@@ -274,6 +264,15 @@ fun FileManagerDialogsHost(
                     passwordInput = pwd
                 )
             },
+            onOperationProgress = { ratio, label ->
+                viewModel.updateOperationProgress(ratio, label)
+            },
+            onClearOperationProgress = {
+                viewModel.clearOperationProgress()
+            },
+            onRefreshStorage = {
+                viewModel.refreshRealStorageMetadata(state.source)
+            },
             onToast = { viewModel.showToast(it) },
             onDismiss = { viewModel.closeArchiveModal() }
         )
@@ -378,7 +377,7 @@ private fun openArchiveInputStream(
 private fun readApkEntriesSync(inputStream: InputStream): ApkEntriesLoadOutput {
     return try {
         val list = mutableListOf<ArchiveEntryItem>()
-        ZipInputStream(inputStream.buffered()).use { zis ->
+        ZipInputStream(BufferedInputStream(inputStream, 65536)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 val cleanName = entry.name.trimEnd('/')
@@ -432,15 +431,36 @@ private fun resolveApkOutputBaseDir(
     return File(context.getExternalFilesDir(null) ?: context.filesDir, "ExtractedApk").apply { mkdirs() }
 }
 
-private fun extractApkSync(
+private fun countApkEntriesSync(
     inputStream: InputStream,
-    baseOutDir: File,
-    archiveName: String,
-    intoSubfolder: Boolean,
     selectedNames: Set<String>?
+): Int {
+    var total = 0
+    ZipInputStream(BufferedInputStream(inputStream, 65536)).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+            val shouldExtract = selectedNames == null || entry.name in selectedNames
+            if (shouldExtract && !entry.isDirectory) {
+                total++
+            }
+            zis.closeEntry()
+            entry = zis.nextEntry
+        }
+    }
+    return total.coerceAtLeast(1)
+}
+
+private suspend fun extractApkWithProgressSync(
+    context: Context,
+    archive: FileNode,
+    currentPath: String,
+    baseOutDir: File,
+    intoSubfolder: Boolean,
+    selectedNames: Set<String>?,
+    onProgress: suspend (Float, String) -> Unit
 ): Result<Pair<File, Int>> {
     return runCatching {
-        val stem = archiveName
+        val stem = archive.name
             .substringBeforeLast('.')
             .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
             .ifBlank { "app_apk" }
@@ -451,32 +471,102 @@ private fun extractApkSync(
         }
         destination.mkdirs()
         val canonicalDest = destination.canonicalFile
-        var count = 0
+        val shortName = archive.name.take(22)
+        val statusPrefix = "Giải nén $shortName"
 
-        ZipInputStream(inputStream.buffered()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val shouldExtract = selectedNames == null || entry.name in selectedNames
-                if (shouldExtract) {
-                    val target = File(canonicalDest, entry.name).canonicalFile
-                    if (target.path.startsWith(canonicalDest.path + File.separator) || target.path == canonicalDest.path) {
-                        if (entry.isDirectory) {
-                            target.mkdirs()
-                        } else {
-                            target.parentFile?.mkdirs()
-                            target.outputStream().buffered().use { out ->
-                                zis.copyTo(out)
+        onProgress(0f, "$statusPrefix • 0%")
+
+        val totalEntries = openArchiveInputStream(context, archive, currentPath)?.use { countStream ->
+            countApkEntriesSync(countStream, selectedNames)
+        } ?: 1
+
+        var extractedCount = 0
+        var lastPct = -1
+        val buf = ByteArray(65536)
+
+        val stream = openArchiveInputStream(context, archive, currentPath)
+            ?: throw IllegalStateException("Không tìm thấy luồng dữ liệu của tệp APK.")
+
+        stream.use { raw ->
+            ZipInputStream(BufferedInputStream(raw, 65536)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val shouldExtract = selectedNames == null || entry.name in selectedNames
+                    if (shouldExtract) {
+                        val target = File(canonicalDest, entry.name).canonicalFile
+                        if (target.path.startsWith(canonicalDest.path + File.separator) || target.path == canonicalDest.path) {
+                            if (entry.isDirectory) {
+                                target.mkdirs()
+                            } else {
+                                target.parentFile?.mkdirs()
+                                BufferedOutputStream(target.outputStream(), 65536).use { out ->
+                                    while (true) {
+                                        val n = zis.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                    }
+                                    out.flush()
+                                }
+                                extractedCount++
+                                val ratio = (extractedCount.toFloat() / totalEntries.toFloat()).coerceIn(0f, 0.99f)
+                                val pct = (ratio * 100f).toInt()
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(ratio, "$statusPrefix • $pct%")
+                                }
                             }
-                            count++
                         }
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
         }
-        destination to count
+
+        onProgress(1f, "$statusPrefix • 100%")
+        destination to extractedCount
     }
+}
+
+private suspend fun runApkExtractionWithProgress(
+    context: Context,
+    archive: FileNode,
+    currentPath: String,
+    intoSubfolder: Boolean,
+    selectedNames: Set<String>?,
+    onProgress: (Float, String) -> Unit,
+    onFinish: (String, Boolean) -> Unit
+) {
+    val shortName = archive.name.take(22)
+    onProgress(0f, "Giải nén $shortName • 0%")
+
+    val baseDir = withContext(Dispatchers.IO) {
+        resolveApkOutputBaseDir(context, archive, currentPath)
+    }
+    val result = withContext(Dispatchers.IO) {
+        extractApkWithProgressSync(
+            context = context,
+            archive = archive,
+            currentPath = currentPath,
+            baseOutDir = baseDir,
+            intoSubfolder = intoSubfolder,
+            selectedNames = selectedNames,
+            onProgress = { ratio, label ->
+                withContext(Dispatchers.Main) {
+                    onProgress(ratio, label)
+                }
+            }
+        )
+    }
+
+    result.fold(
+        onSuccess = { (outFolder, count) ->
+            onFinish("Đã giải nén $count mục vào thư mục ${outFolder.name} (100%)", true)
+        },
+        onFailure = { err ->
+            onFinish(err.localizedMessage ?: "Giải nén tệp APK thất bại.", false)
+        }
+    )
 }
 
 private fun guessMimeTypeFromName(fileName: String, kind: ItemKind? = null): String {
@@ -2372,6 +2462,9 @@ private fun ArchiveViewerDialog(
     errorMessage: String?,
     onPasswordChange: (String) -> Unit,
     onExtract: (List<ArchiveEntryItem>, Boolean, Boolean, String) -> Unit,
+    onOperationProgress: (Float, String) -> Unit,
+    onClearOperationProgress: () -> Unit,
+    onRefreshStorage: () -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2390,6 +2483,8 @@ private fun ArchiveViewerDialog(
     }
     var localLoadError by remember(archive.id) { mutableStateOf<String?>(null) }
     var extractingApk by remember(archive.id) { mutableStateOf(false) }
+    var apkExtractProgress by remember(archive.id) { mutableStateOf<Float?>(null) }
+    var apkExtractLabel by remember(archive.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(archive.id, currentPath, isApk) {
         if (isApk && archive.archiveEntries.isNullOrEmpty()) {
@@ -2439,36 +2534,34 @@ private fun ArchiveViewerDialog(
             }
             extractingApk = true
             localLoadError = null
+            apkExtractProgress = 0f
+            apkExtractLabel = "Giải nén ${archive.name.take(22)} • 0%"
+
             scope.launch {
-                val baseDir = withContext(Dispatchers.IO) {
-                    resolveApkOutputBaseDir(context, archive, currentPath)
-                }
-                val extractResult = withContext(Dispatchers.IO) {
-                    val stream = openArchiveInputStream(context, archive, currentPath)
-                    if (stream == null) {
-                        Result.failure(IllegalStateException("Không tìm thấy luồng dữ liệu của tệp APK."))
-                    } else {
-                        stream.use {
-                            extractApkSync(
-                                inputStream = it,
-                                baseOutDir = baseDir,
-                                archiveName = archive.name,
-                                intoSubfolder = intoSubfolder,
-                                selectedNames = if (extractAll) null else selectedNames
-                            )
-                        }
-                    }
-                }
-                extractingApk = false
-                extractResult.fold(
-                    onSuccess = { (outFolder, count) ->
-                        onToast("Đã giải nén $count mục từ ${archive.name} -> ${outFolder.name}")
-                        onExtract(chosenEntries, intoSubfolder, extractAll, password)
+                runApkExtractionWithProgress(
+                    context = context,
+                    archive = archive,
+                    currentPath = currentPath,
+                    intoSubfolder = intoSubfolder,
+                    selectedNames = if (extractAll) null else selectedNames,
+                    onProgress = { ratio, label ->
+                        apkExtractProgress = ratio
+                        apkExtractLabel = label
+                        onOperationProgress(ratio, label)
                     },
-                    onFailure = { err ->
-                        val msg = err.localizedMessage ?: "Giải nén tệp APK thất bại."
-                        localLoadError = msg
-                        onToast(msg)
+                    onFinish = { message, ok ->
+                        extractingApk = false
+                        apkExtractProgress = null
+                        apkExtractLabel = null
+                        onClearOperationProgress()
+                        if (ok) {
+                            onRefreshStorage()
+                            onToast(message)
+                            onExtract(chosenEntries, intoSubfolder, extractAll, password)
+                        } else {
+                            localLoadError = message
+                            onToast(message)
+                        }
                     }
                 )
             }
@@ -2490,9 +2583,63 @@ private fun ArchiveViewerDialog(
             Button(
                 onClick = { handleExtractAction(extractAll = true) },
                 enabled = !loadingEntries && !extractingApk && (loadedEntries.isNotEmpty() || showPasswordField)
-            ) { Text(if (extractingApk) "Đang giải nén..." else "Giải nén tất cả") }
+            ) {
+                val pctText = apkExtractProgress?.let { "${(it * 100f).toInt()}%" }
+                Text(
+                    if (extractingApk) {
+                        if (pctText != null) "Đang giải nén $pctText" else "Đang giải nén..."
+                    } else {
+                        "Giải nén tất cả"
+                    }
+                )
+            }
         }
     ) {
+        val currentApkPct = apkExtractProgress
+        if (currentApkPct != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surface2,
+                border = BorderStroke(1.dp, colors.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = apkExtractLabel ?: "Đang giải nén...",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${(currentApkPct * 100f).toInt()}%",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentText
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { currentApkPct.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        }
+
         if (showPasswordField) {
             OutlinedTextField(
                 value = password,
