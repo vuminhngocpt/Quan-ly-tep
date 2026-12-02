@@ -8,9 +8,10 @@
   - 29/11/2026 cập nhật trình phát nhạc mp3 đã đọc tệp ok , cập nhật trình xem ảnh , cập nhật mật khẩu cho tệp zip,cập nhật icon ứng dụng ảnh chữa cháy thôi dow mạng về tui lười vẽ , cập nhật xem video mp4 
   - 30/11/2026 cập phật thêm nút thoát ứng dụng , NAS , FTP , sửa lỗi ổn định hệ thống , khắc phục tạo tệp txt không thành công ,cập nhật đọc tệp pdf 
   - 01/12/2026 cập nhật đọc tệp pdf chế độ đỡ mỏi mắt ,cho phép xem toàn màn hình nếu tệp pdf hỗ trợ , cập nhật cho phép chỉnh sửa tệp txt , cập nhật tên bộ nhớ chính xác , sửa lỗi ổn định hệ thống,cập nhật trình xem xml
-02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy
+  -02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy , sửa nút quay về và tiến lên to và rõ ràng dễ bấm hơn ...
 
  ## Tải Về 
+
   - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
   - https://github.com/vuminhngocpt/Quan-ly-tep/actions
   - tệp apk mình sẽ cập nhật link sau bạn có thể tải trực tiếp từ Github bản mới nhất (lưu ý hãy xóa bản cũ vì mình sẽ không fix lỗi để cập nhật trực tiếp từ phiên bản cũ nếu còn bản cũ trên máy sẽ báo lỗi ngay khi cài)
