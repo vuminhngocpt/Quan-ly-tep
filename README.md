@@ -2,9 +2,10 @@
 ## Ứng Dụng Quản Lý Tệp Cho Android
   - đã chạy ổn định và dự định sẽ cập nhật thêm tính năng cũng như sửa lỗi , có thể tải về sử dụng
  
-## Yêu Cầu Hệ Thống 
+## Yêu Cầu Hệ Thống Để Hoạt Động Ổn Định
 
- - Android 8+ , Ram 2GB 
+ - Tối Thiểu Android 8
+ - Chạy Ổn Định Android 11+ Ram 2GB 
 
  ## Tình Trạng 
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
