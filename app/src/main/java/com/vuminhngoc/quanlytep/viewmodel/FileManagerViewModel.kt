@@ -413,6 +413,36 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private fun archiveCacheKey(file: File): String =
         "${file.absolutePath}_${file.lastModified()}_${file.length()}"
 
+    fun updateOperationProgress(fraction: Float, label: String) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val shortLabel = fitDisplayText(label, 38)
+        val applyUpdate = {
+            uiState = uiState.copy(
+                operationProgress = clamped,
+                operationLabel = shortLabel
+            )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyUpdate()
+        } else {
+            mainHandler.post(applyUpdate)
+        }
+    }
+
+    fun clearOperationProgress() {
+        val applyClear = {
+            uiState = uiState.copy(
+                operationProgress = null,
+                operationLabel = null
+            )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyClear()
+        } else {
+            mainHandler.post(applyClear)
+        }
+    }
+
     private fun postProgress(fraction: Float, prefix: String) {
         val clamped = fraction.coerceIn(0f, 1f)
         val percent = (clamped * 100f).toInt()
