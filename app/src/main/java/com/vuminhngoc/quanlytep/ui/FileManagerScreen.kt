@@ -2,6 +2,8 @@ package com.vuminhngoc.quanlytep.ui
 
 import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,12 +26,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -137,17 +147,14 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                         color = colors.surface,
                         border = BorderStroke(1.dp, colors.border)
                     ) {
-                        Text(
+                        AutoScrollPingPongText(
                             text = "${formatSize(meta.usedBytes)} / ${formatSize(meta.totalBytes)} ($pct%) • Trống ${formatSize(freeBytes)}",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.text,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .padding(horizontal = 6.dp, vertical = 5.dp)
                         )
                     }
 
@@ -734,6 +741,105 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
     }
 
     FileManagerDialogsHost(state = state, viewModel = viewModel)
+}
+
+@Composable
+private fun AutoScrollPingPongText(
+    text: String,
+    fontSize: TextUnit,
+    fontWeight: FontWeight,
+    color: Color,
+    modifier: Modifier = Modifier,
+    edgeFadeWidth: Dp = 12.dp,
+    pauseAtEndsMs: Long = 1300L,
+    msPerPixel: Int = 24
+) {
+    val scrollState = rememberScrollState()
+    var forward by remember(text) { mutableStateOf(true) }
+
+    LaunchedEffect(text, scrollState.maxValue) {
+        val max = scrollState.maxValue
+        if (max <= 0) {
+            scrollState.scrollTo(0)
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            if (scrollState.isScrollInProgress) {
+                delay(150L)
+                continue
+            }
+
+            delay(pauseAtEndsMs)
+            if (scrollState.isScrollInProgress) continue
+
+            val target = if (forward) max else 0
+            val distance = kotlin.math.abs(target - scrollState.value).coerceAtLeast(1)
+            val duration = (distance * msPerPixel).coerceIn(600, 10_000)
+
+            scrollState.animateScrollTo(
+                value = target,
+                animationSpec = tween(durationMillis = duration, easing = LinearEasing)
+            )
+
+            forward = !forward
+        }
+    }
+
+    val showLeftFade = scrollState.value > 2
+    val showRightFade = scrollState.value < (scrollState.maxValue - 2) && scrollState.maxValue > 0
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                val fadePx = edgeFadeWidth.toPx().coerceAtMost(size.width / 3f)
+                if (fadePx > 0f) {
+                    if (showLeftFade) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                1f to Color.Black,
+                                startX = 0f,
+                                endX = fadePx
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    if (showRightFade) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Black,
+                                1f to Color.Transparent,
+                                startX = size.width - fadePx,
+                                endX = size.width
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+            }
+            .horizontalScroll(scrollState),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            text = text,
+            style = TextStyle(
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                color = color
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp)
+        )
+    }
 }
 
 @Composable
