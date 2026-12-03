@@ -1431,7 +1431,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         for (dir in candidateDirs) {
-            val found = searchByName(dir, maxDepth = 2)
+            val found = searchByName(dir, depth = 2)
             if (found != null && found.exists() && found.isFile) return found
         }
         return null
