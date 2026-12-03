@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Bao phủ bộ nhớ ngoài chính (ví dụ /sdcard, Download, DCIM, thẻ nhớ gắn ngoài nếu có) -->
+    <external-path
+        name="external_storage_root"
+        path="." />
+
+    <!-- Bao phủ thư mục bộ nhớ đệm (dùng khi tạo/nén tệp tạm để gửi) -->
+    <cache-path
+        name="shared_cache"
+        path="." />
+
+    <!-- Bao phủ thư mục files nội bộ của ứng dụng -->
+    <files-path
+        name="shared_files"
+        path="." />
+</paths>
