@@ -591,6 +591,7 @@ private fun guessMimeTypeFromName(fileName: String, kind: ItemKind? = null): Str
     val ext = getExtension(fileName).lowercase()
     when (ext) {
         "apk" -> return "application/vnd.android.package-archive"
+        "iso" -> return "application/x-iso9660-image"
         "md", "markdown" -> return "text/markdown"
         "json" -> return "application/json"
         "csv" -> return "text/csv"
@@ -2766,7 +2767,7 @@ private fun CompressDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("luu_tru_$sourceId") }
-    val formats = listOf("zip", "tar", "tar.gz", "tgz", "7z", "rar")
+    val formats = listOf("zip", "iso", "tar", "tar.gz", "tgz", "7z", "rar")
     var selectedFormat by remember { mutableStateOf("zip") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
