@@ -1,14 +1,17 @@
 package com.vuminhngoc.quanlytep.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.view.SurfaceHolder
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import com.vuminhngoc.quanlytep.data.AudioPlayerController
 import com.vuminhngoc.quanlytep.data.AxmlDecoder
 import com.vuminhngoc.quanlytep.data.Azw3Reader
@@ -1618,6 +1621,102 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun deselectAll() {
         uiState = uiState.copy(selectedIds = emptySet(), selectMode = false)
+    }
+
+    private fun resolveShareMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isBlank()) return "*/*"
+        if (ext == "apk") return "application/vnd.android.package-archive"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    }
+
+    fun sendSelectedFiles(context: Context, target: FileNode? = null) {
+        val visibleItems = uiState.visibleSortedItems()
+        val chosen = when {
+            target != null && target.id in uiState.selectedIds && uiState.selectedIds.size > 1 ->
+                visibleItems.filter { it.id in uiState.selectedIds }
+            target != null -> listOf(target)
+            uiState.selectedIds.isNotEmpty() -> visibleItems.filter { it.id in uiState.selectedIds }
+            else -> emptyList()
+        }
+
+        if (chosen.isEmpty()) {
+            showToast("Chọn tệp cần gửi.")
+            return
+        }
+
+        val fileNodes = chosen.filterNot { it.isFolder }
+        if (fileNodes.isEmpty()) {
+            showToast("Không hỗ trợ gửi trực tiếp thư mục.")
+            return
+        }
+
+        val resolvedFiles = fileNodes.mapNotNull { node ->
+            val f = resolveTargetFileForItem(node)
+            if (f.exists() && f.isFile) f else null
+        }
+
+        if (resolvedFiles.isEmpty()) {
+            showToast(
+                if (isRealLocalSource()) {
+                    "Không tìm thấy tệp trên bộ nhớ để gửi."
+                } else {
+                    "Chỉ hỗ trợ gửi tệp có trên bộ nhớ thiết bị."
+                }
+            )
+            return
+        }
+
+        val authority = "${context.packageName}.shareprovider"
+        val uris = ArrayList<Uri>(resolvedFiles.size)
+        for (file in resolvedFiles) {
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, authority, file)
+            }.getOrNull() ?: continue
+            uris.add(uri)
+        }
+
+        if (uris.isEmpty()) {
+            showToast("Không tạo được liên kết chia sẻ tệp.")
+            return
+        }
+
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = resolveShareMimeType(resolvedFiles.first().name)
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val chooserTitle = if (uris.size == 1) {
+            "Gửi ${fitDisplayText(resolvedFiles.first().name, 26)}"
+        } else {
+            "Gửi ${uris.size} tệp"
+        }
+
+        val chooser = Intent.createChooser(intent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        val launched = runCatching {
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+
+        uiState = uiState.copy(
+            longPressTarget = null,
+            toastMessage = if (launched) null else "Không mở được ứng dụng gửi tệp."
+        )
     }
 
     fun stageClipboard(mode: ClipboardMode) {
