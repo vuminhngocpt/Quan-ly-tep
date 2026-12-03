@@ -1380,6 +1380,91 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         return inCur
     }
 
+    private fun cleanupOldShareCache(context: Context) {
+        val shareCacheDir = File(context.cacheDir, "share_cache")
+        if (!shareCacheDir.exists() || !shareCacheDir.isDirectory) return
+        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        shareCacheDir.listFiles()?.forEach { oldFile ->
+            if (oldFile.isFile && oldFile.lastModified() < cutoff) {
+                runCatching { oldFile.delete() }
+            }
+        }
+    }
+
+    private fun resolveShareableFile(item: FileNode): File? {
+        val direct = resolveTargetFileForItem(item)
+        if (direct.exists() && direct.isFile) return direct
+
+        val candidateDirs = mutableSetOf<File>()
+        val metaRoot = resolveRealStoragePath(uiState.source, uiState.currentMetadata().path)
+        if (metaRoot.isNotBlank()) {
+            candidateDirs.add(File(metaRoot))
+            if (uiState.folderStack.isNotEmpty()) {
+                candidateDirs.add(File(metaRoot, uiState.folderStack.joinToString("/") { it.name }))
+            }
+        }
+        listOf("/storage", "/mnt/media_rw").forEach { baseMount ->
+            val mountDir = File(baseMount)
+            if (mountDir.exists() && mountDir.isDirectory) {
+                mountDir.listFiles()?.forEach { vol ->
+                    if (vol.isDirectory && vol.name !in setOf("emulated", "self", "runtime", "asec", "obb")) {
+                        candidateDirs.add(vol)
+                        if (uiState.folderStack.isNotEmpty()) {
+                            candidateDirs.add(File(vol, uiState.folderStack.joinToString("/") { it.name }))
+                        }
+                    }
+                }
+            }
+        }
+
+        fun searchByName(dir: File, depth: Int): File? {
+            if (!dir.exists() || !dir.isDirectory || depth < 0) return null
+            val children = dir.listFiles() ?: return null
+            children.firstOrNull { it.isFile && it.name.equals(item.name, ignoreCase = true) }?.let { return it }
+            if (depth == 0) return null
+            for (sub in children) {
+                if (sub.isDirectory) {
+                    searchByName(sub, depth - 1)?.let { return it }
+                }
+            }
+            return null
+        }
+
+        for (dir in candidateDirs) {
+            val found = searchByName(dir, maxDepth = 2)
+            if (found != null && found.exists() && found.isFile) return found
+        }
+        return null
+    }
+
+    private fun buildShareUri(context: Context, file: File): Uri? {
+        val authority = "${context.packageName}.shareprovider"
+        runCatching {
+            return FileProvider.getUriForFile(context, authority, file)
+        }
+
+        return runCatching {
+            cleanupOldShareCache(context)
+            val shareCacheDir = File(context.cacheDir, "share_cache").apply {
+                if (!exists()) mkdirs()
+            }
+            val safeName = sanitizeEntrySegment(file.name)
+            val tempFile = File(shareCacheDir, "${System.currentTimeMillis()}_$safeName")
+            BufferedInputStream(FileInputStream(file), 65536).use { input ->
+                BufferedOutputStream(FileOutputStream(tempFile), 65536).use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            FileProvider.getUriForFile(context, authority, tempFile)
+        }.getOrNull()
+    }
+
     private fun readLocalTextUtf8(file: File): String? {
         if (!file.exists() || !file.isFile) return null
         return runCatching {
@@ -1652,8 +1737,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         val resolvedFiles = fileNodes.mapNotNull { node ->
-            val f = resolveTargetFileForItem(node)
-            if (f.exists() && f.isFile) f else null
+            resolveShareableFile(node)
         }
 
         if (resolvedFiles.isEmpty()) {
@@ -1667,12 +1751,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
 
-        val authority = "${context.packageName}.shareprovider"
         val uris = ArrayList<Uri>(resolvedFiles.size)
         for (file in resolvedFiles) {
-            val uri = runCatching {
-                FileProvider.getUriForFile(context, authority, file)
-            }.getOrNull() ?: continue
+            val uri = buildShareUri(context, file) ?: continue
             uris.add(uri)
         }
 
