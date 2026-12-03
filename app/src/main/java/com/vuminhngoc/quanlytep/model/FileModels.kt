@@ -234,7 +234,7 @@ data class AppSettings(
     val useRealDeviceStorage: Boolean = true
 )
 
-val ARCHIVE_EXTS = setOf("zip", "tar", "tar.gz", "tgz", "gz", "7z", "rar")
+val ARCHIVE_EXTS = setOf("zip", "iso", "tar", "tar.gz", "tgz", "gz", "7z", "rar")
 val PDF_EXTS = setOf("pdf")
 val DOC_EXTS = setOf(
     "txt", "md", "markdown", "log", "json", "csv", "tsv",
