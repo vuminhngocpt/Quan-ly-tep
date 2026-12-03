@@ -38,4 +38,4 @@
  - Mã Nguồn Của Tôi 100% Bạn Lấy Nó Vui Lòng Ghi Công Tác Giả Phải Tuân Thủ Điều Khoản Git
  - Nếu Bạn Có Lo Ngại Hoặc Khiếu Nại Đến Tôi Xin Liên Hệ Qua Email
  
- - Team : VMNStudios95 | VMNIT | Vũ Minh Ngọc 
+ VMNStudios95 | VMNIT | Vũ Minh Ngọc ©️ 2026 
