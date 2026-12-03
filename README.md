@@ -21,6 +21,8 @@
   -02/12/2026 cập nhật cho phép mở tệp từ ứng dụng đang có trong máy , sửa nút quay về và tiến lên to và rõ ràng dễ bấm hơn , cập nhật tính năng giải nén tệp apk trực tiếp giữ chọn sẽ có mục giải nén
 
  - 03/12/2026 cập nhật tính năng gửi tệp tin , cập nhật giao diện cho gọn và loại bỏ các mục không cần thiết
+
+ - 04/12/2026 cập nhật tính năng giải nén tệp iso 
    
  ## Tải Về 
 
