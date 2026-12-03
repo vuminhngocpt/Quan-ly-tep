@@ -6,6 +6,8 @@
 
  - Tối Thiểu Android 8
  - Chạy Ổn Định Android 11+ Ram 2GB 
+ - Màn điện thoại cảm ứng ( màn hình dọc )
+ - cho phép quyền truy cập vào bộ nhớ 
 
  ## Tình Trạng 
   - 26/11/2026 đã thêm quyền quản lý bộ nhớ và thẻ nhớ
