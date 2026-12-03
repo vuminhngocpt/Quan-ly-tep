@@ -105,6 +105,13 @@ private data class ApkEntriesLoadOutput(
     val error: String?
 )
 
+private data class LongPressActionSpec(
+    val label: String,
+    val enabled: Boolean,
+    val isDanger: Boolean = false,
+    val onClick: () -> Unit
+)
+
 @Composable
 fun FileManagerDialogsHost(
     state: FileManagerUiState,
@@ -123,6 +130,10 @@ fun FileManagerDialogsHost(
             selectedCount = state.selectedIds.size,
             hasClipboard = state.clipboard != null,
             onDismiss = { viewModel.dismissLongPressSheet() },
+            onSendFile = {
+                viewModel.dismissLongPressSheet()
+                viewModel.sendSelectedFiles(context, target)
+            },
             onCopy = { viewModel.stageClipboard(ClipboardMode.COPY) },
             onMove = { viewModel.stageClipboard(ClipboardMode.MOVE) },
             onPaste = { viewModel.pasteClipboard() },
@@ -359,6 +370,12 @@ fun FileManagerDialogsHost(
     }
 }
 
+private fun buildShareFileName(item: FileNode, fallback: String = "shared_file"): String {
+    val sanitized = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").ifBlank { fallback }
+    val tag = item.id.replace(Regex("""[^a-zA-Z0-9_-]"""), "").takeLast(6)
+    return if (tag.isNotBlank()) "${tag}_$sanitized" else sanitized
+}
+
 private fun openArchiveInputStream(
     context: Context,
     archive: FileNode,
@@ -419,8 +436,9 @@ private fun resolveApkOutputBaseDir(
     currentPath: String
 ): File {
     val localFile = findLocalFile(archive, currentPath)
-    if (localFile != null && localFile.parentFile != null && localFile.parentFile!!.canWrite()) {
-        return localFile.parentFile!!
+    val parent = localFile?.parentFile
+    if (parent != null && parent.exists() && parent.canWrite()) {
+        return parent
     }
     if (currentPath.isNotBlank() && !currentPath.startsWith("content://")) {
         val dir = File(currentPath)
@@ -602,15 +620,14 @@ private fun resolveUriForExternalApp(
 ): Uri? {
     val authority = "${context.packageName}.fileprovider"
     val raw = item.realFilePath?.trim().orEmpty()
+    val shareFileName = buildShareFileName(item)
 
     if (raw.startsWith("content://")) {
         val parsed = Uri.parse(raw)
         val directFileUri = runCatching {
             context.contentResolver.openInputStream(parsed)?.use { input ->
-                val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-                    .ifBlank { "shared_file" }
                 val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
-                val cachedCopy = File(shareDir, safeName)
+                val cachedCopy = File(shareDir, shareFileName)
                 cachedCopy.outputStream().use { output -> input.copyTo(output) }
                 FileProvider.getUriForFile(context, authority, cachedCopy)
             }
@@ -622,10 +639,8 @@ private fun resolveUriForExternalApp(
     val targetFile = if (existingFile != null && existingFile.exists() && existingFile.isFile) {
         existingFile
     } else if (!item.isFolder && item.textContent != null) {
-        val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-            .ifBlank { "tai_lieu.txt" }
         val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
-        File(shareDir, safeName).apply {
+        File(shareDir, buildShareFileName(item, "tai_lieu.txt")).apply {
             writeText(item.textContent, Charsets.UTF_8)
         }
     } else {
@@ -639,10 +654,8 @@ private fun resolveUriForExternalApp(
     }.getOrNull()
     if (directUri != null) return directUri
 
-    val safeName = item.name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-        .ifBlank { "shared_file" }
     val shareDir = File(context.cacheDir, "external_open").apply { mkdirs() }
-    val cachedCopy = File(shareDir, safeName)
+    val cachedCopy = File(shareDir, shareFileName)
     return runCatching {
         targetFile.inputStream().use { input ->
             cachedCopy.outputStream().use { output -> input.copyTo(output) }
@@ -760,19 +773,25 @@ private fun parsePdfPageHint(text: String?): Int? {
     return value.coerceAtLeast(1)
 }
 
-private fun extractEpubTextSync(file: File): EpubExtractOutput {
+private fun extractEpubTextSync(context: Context, file: File): EpubExtractOutput {
     return try {
         val entries = linkedMapOf<String, String>()
+        val tempRoot = File(context.cacheDir, "epub_verify").apply { mkdirs() }
+        val canonicalRoot = tempRoot.canonicalFile
+
         ZipInputStream(file.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
                     val lower = entry.name.lowercase()
                     if (lower.endsWith(".xhtml") || lower.endsWith(".html") || lower.endsWith(".htm")) {
-                        val rawHtml = String(zis.readBytes(), Charsets.UTF_8)
-                        val cleaned = htmlToReadableText(rawHtml)
-                        if (cleaned.isNotBlank()) {
-                            entries[entry.name] = cleaned
+                        val safeEntryFile = File(canonicalRoot, entry.name).canonicalFile
+                        if (safeEntryFile.path.startsWith(canonicalRoot.path + File.separator)) {
+                            val rawHtml = String(zis.readBytes(), Charsets.UTF_8)
+                            val cleaned = htmlToReadableText(rawHtml)
+                            if (cleaned.isNotBlank()) {
+                                entries[entry.name] = cleaned
+                            }
                         }
                     }
                 }
@@ -840,8 +859,8 @@ private fun renderPdfPageSync(
         val total = renderer.pageCount.coerceAtLeast(1)
         val safeIdx = pageIndexZeroBased.coerceIn(0, total - 1)
         renderer.openPage(safeIdx).use { page ->
-            val targetWidth = (page.width * 1.5f).toInt().coerceAtLeast(1)
-            val targetHeight = (page.height * 1.5f).toInt().coerceAtLeast(1)
+            val targetWidth = (page.width * 1.5f).toInt().coerceIn(1, 3072)
+            val targetHeight = (page.height * 1.5f).toInt().coerceIn(1, 4096)
             val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(android.graphics.Color.WHITE)
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -913,7 +932,7 @@ private fun EpubViewerDialog(
         }
 
         val out = withContext(Dispatchers.IO) {
-            extractEpubTextSync(target)
+            extractEpubTextSync(context, target)
         }
         chapterCount = out.chapterCount
         if (out.error != null && out.text.isBlank()) {
@@ -1157,18 +1176,6 @@ private fun PdfViewerDialog(
         pageInput = safePage.toString()
         if (!isScrubbing) {
             sliderPosition = safePage.toFloat()
-        }
-    }
-
-    DisposableEffect(pageBitmap) {
-        val current = pageBitmap
-        onDispose {
-            if (current != null && !current.isRecycled) {
-                try {
-                    current.recycle()
-                } catch (_: Exception) {
-                }
-            }
         }
     }
 
@@ -1535,7 +1542,11 @@ private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         else -> return bitmap
     }
     return runCatching {
-        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        transformed
     }.getOrDefault(bitmap)
 }
 
@@ -1762,6 +1773,7 @@ private fun LongPressQuickDialog(
     selectedCount: Int,
     hasClipboard: Boolean,
     onDismiss: () -> Unit,
+    onSendFile: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onPaste: () -> Unit,
@@ -1806,8 +1818,23 @@ private fun LongPressQuickDialog(
             }
         }
     ) {
+        Button(
+            onClick = onSendFile,
+            enabled = !item.isFolder,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Send,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Gửi tệp tin", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+
         if (onExtractApk != null) {
-            Button(
+            FilledTonalButton(
                 onClick = onExtractApk,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
@@ -1823,33 +1850,35 @@ private fun LongPressQuickDialog(
         }
 
         val actions = listOf(
-            Triple("Sao chép", true, onCopy),
-            Triple("Di chuyển", true, onMove),
-            Triple("Dán vào đây", hasClipboard, onPaste),
-            Triple("Nén", true, onCompress),
-            Triple("Đổi tên", selectedCount == 1, onRename),
-            Triple("Chi tiết", true, onDetail),
-            Triple("Bỏ chọn", true, onDeselect),
-            Triple("Xóa", true, onDelete)
+            LongPressActionSpec("Sao chép", true, onClick = onCopy),
+            LongPressActionSpec("Di chuyển", true, onClick = onMove),
+            LongPressActionSpec("Dán vào đây", hasClipboard, onClick = onPaste),
+            LongPressActionSpec("Nén", true, onClick = onCompress),
+            LongPressActionSpec("Đổi tên", selectedCount <= 1, onClick = onRename),
+            LongPressActionSpec("Chi tiết", true, onClick = onDetail),
+            LongPressActionSpec("Bỏ chọn", true, onClick = onDeselect),
+            LongPressActionSpec("Xóa", true, isDanger = true, onClick = onDelete)
         )
         actions.chunked(2).forEach { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                pair.forEach { (label, enabled, action) ->
-                    val isDanger = label == "Xóa"
+                pair.forEach { spec ->
                     OutlinedButton(
-                        onClick = action,
-                        enabled = enabled,
+                        onClick = spec.onClick,
+                        enabled = spec.enabled,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, if (isDanger) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else colors.border),
+                        border = BorderStroke(
+                            1.dp,
+                            if (spec.isDanger) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else colors.border
+                        ),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isDanger) MaterialTheme.colorScheme.error else colors.text
+                            contentColor = if (spec.isDanger) MaterialTheme.colorScheme.error else colors.text
                         )
                     ) {
-                        Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(spec.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -2379,10 +2408,10 @@ private fun DocumentViewerDialog(
                             .weight(1f)
                     )
                 } else {
-                    val lines = initialText.lines()
+                    val lines = activeContent.lines()
                     val formatted = if (lineNums) {
                         lines.mapIndexed { idx, line -> "${(idx + 1).toString().padStart(3, ' ')}  $line" }.joinToString("\n")
-                    } else initialText
+                    } else activeContent
 
                     Box(
                         modifier = Modifier
