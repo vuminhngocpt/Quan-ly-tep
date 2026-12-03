@@ -42,7 +42,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.text.Normalizer
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
@@ -57,6 +62,173 @@ private const val KEY_SHOW_SIZE = "show_size"
 private const val KEY_COMPACT_MODE = "compact_mode"
 private const val KEY_CONFIRM_DELETE = "confirm_delete"
 private const val KEY_USE_REAL_STORAGE = "use_real_device_storage"
+
+private const val ISO_SECTOR_SIZE = 2048
+
+private data class IsoRawEntry(
+    val relativePath: String,
+    val isDirectory: Boolean,
+    val extentLba: Long,
+    val dataLength: Long
+)
+
+private fun isIsoName(name: String): Boolean =
+    name.lowercase(Locale.ROOT).endsWith(".iso")
+
+private fun readLe32(buf: ByteArray, offset: Int): Long {
+    if (offset + 4 > buf.size) return 0L
+    return ByteBuffer.wrap(buf, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+}
+
+private fun writeLe32(buf: ByteArray, offset: Int, value: Long) {
+    val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value.toInt()).array()
+    System.arraycopy(b, 0, buf, offset, 4)
+}
+
+private fun writeBe32(buf: ByteArray, offset: Int, value: Long) {
+    val b = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value.toInt()).array()
+    System.arraycopy(b, 0, buf, offset, 4)
+}
+
+private fun writeLe16(buf: ByteArray, offset: Int, value: Int) {
+    val b = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(value.toShort()).array()
+    System.arraycopy(b, 0, buf, offset, 2)
+}
+
+private fun writeBe16(buf: ByteArray, offset: Int, value: Int) {
+    val b = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort(value.toShort()).array()
+    System.arraycopy(b, 0, buf, offset, 2)
+}
+
+private fun cleanIsoIdentifier(rawId: String, isDir: Boolean): String {
+    var s = rawId.substringBefore(';').trim()
+    if (!isDir && s.endsWith(".")) {
+        s = s.dropLast(1)
+    }
+    return s.replace('\\', '/').trim('/')
+}
+
+private fun parseIsoDirectoryRecords(
+    raf: RandomAccessFile,
+    startLba: Long,
+    dirLength: Long,
+    prefixPath: String,
+    outEntries: MutableList<IsoRawEntry>,
+    maxEntries: Int,
+    visitedLbas: MutableSet<Long>
+) {
+    if (dirLength <= 0L || startLba <= 0L || !visitedLbas.add(startLba)) return
+    val fileLen = runCatching { raf.length() }.getOrDefault(0L)
+    val startOffset = startLba * ISO_SECTOR_SIZE
+    if (startOffset < 0L || startOffset >= fileLen) return
+
+    val safeLen = dirLength.coerceAtMost(fileLen - startOffset).coerceAtMost(16L * 1024L * 1024L).toInt()
+    val buf = ByteArray(safeLen)
+    raf.seek(startOffset)
+    var totalRead = 0
+    while (totalRead < safeLen) {
+        val r = raf.read(buf, totalRead, safeLen - totalRead)
+        if (r <= 0) break
+        totalRead += r
+    }
+
+    var pos = 0
+    while (pos < totalRead) {
+        val recLen = buf[pos].toInt() and 0xFF
+        if (recLen == 0) {
+            val nextSector = ((pos / ISO_SECTOR_SIZE) + 1) * ISO_SECTOR_SIZE
+            if (nextSector <= pos || nextSector >= totalRead) break
+            pos = nextSector
+            continue
+        }
+        if (pos + recLen > totalRead || pos + 33 > totalRead) break
+
+        val extLba = readLe32(buf, pos + 2)
+        val dataLen = readLe32(buf, pos + 10)
+        val flags = buf[pos + 25].toInt() and 0xFF
+        val nameLen = buf[pos + 32].toInt() and 0xFF
+        val isDir = (flags and 0x02) != 0
+
+        if (nameLen > 0 && pos + 33 + nameLen <= totalRead) {
+            val firstByte = buf[pos + 33].toInt() and 0xFF
+            val isSelfOrParent = (nameLen == 1 && (firstByte == 0x00 || firstByte == 0x01))
+            if (!isSelfOrParent) {
+                val rawName = String(buf, pos + 33, nameLen, StandardCharsets.ISO_8859_1)
+                val cleanName = cleanIsoIdentifier(rawName, isDir)
+                if (cleanName.isNotEmpty()) {
+                    val relPath = if (prefixPath.isEmpty()) cleanName else "$prefixPath/$cleanName"
+                    if (outEntries.size < maxEntries) {
+                        outEntries.add(
+                            IsoRawEntry(
+                                relativePath = relPath,
+                                isDirectory = isDir,
+                                extentLba = extLba,
+                                dataLength = dataLen
+                            )
+                        )
+                    }
+                    if (isDir && extLba > 0L && dataLen > 0L) {
+                        parseIsoDirectoryRecords(
+                            raf = raf,
+                            startLba = extLba,
+                            dirLength = dataLen,
+                            prefixPath = relPath,
+                            outEntries = outEntries,
+                            maxEntries = maxEntries,
+                            visitedLbas = visitedLbas
+                        )
+                    }
+                }
+            }
+        }
+        pos += recLen
+    }
+}
+
+private fun scanIsoRawEntries(isoFile: File, maxEntries: Int = 2000): Pair<List<IsoRawEntry>, String?> {
+    if (!isoFile.exists() || !isoFile.isFile) {
+        return emptyList<IsoRawEntry>() to "Không tìm thấy tệp ISO."
+    }
+    return runCatching {
+        RandomAccessFile(isoFile, "r").use { raf ->
+            val len = raf.length()
+            val pvdOffset = 16L * ISO_SECTOR_SIZE
+            if (len < pvdOffset + ISO_SECTOR_SIZE) {
+                return@use emptyList<IsoRawEntry>() to "Tệp ISO quá nhỏ hoặc không hợp lệ."
+            }
+
+            val sector = ByteArray(ISO_SECTOR_SIZE)
+            raf.seek(pvdOffset)
+            raf.readFully(sector)
+
+            val volType = sector[0].toInt() and 0xFF
+            val stdId = String(sector, 1, 5, StandardCharsets.US_ASCII)
+            if (volType != 1 || stdId != "CD001") {
+                return@use emptyList<IsoRawEntry>() to "Tệp ISO không dùng chuẩn ISO-9660 (có thể là UDF/bootable)."
+            }
+
+            val rootLba = readLe32(sector, 156 + 2)
+            val rootLen = readLe32(sector, 156 + 10)
+            val entries = mutableListOf<IsoRawEntry>()
+            parseIsoDirectoryRecords(
+                raf = raf,
+                startLba = rootLba,
+                dirLength = rootLen,
+                prefixPath = "",
+                outEntries = entries,
+                maxEntries = maxEntries,
+                visitedLbas = mutableSetOf()
+            )
+            if (entries.isEmpty()) {
+                emptyList<IsoRawEntry>() to "Không tìm thấy mục nào trong cấu trúc thư mục ISO."
+            } else {
+                entries to null
+            }
+        }
+    }.getOrElse { e ->
+        emptyList<IsoRawEntry>() to fitDisplayText("Lỗi đọc ISO: ${e.message ?: e.javaClass.simpleName}", 68)
+    }
+}
 
 private fun fitDisplayText(raw: String, maxChars: Int = 36): String {
     val clean = raw.replace(Regex("""\s+"""), " ").trim()
@@ -791,6 +963,358 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 errorMessage = fitDisplayText("Lỗi đọc nén: ${e.message ?: e.javaClass.simpleName}", 68)
             )
         }
+    }
+
+    private fun scanIsoArchive(isoFile: File): ZipScanResult {
+        if (!isoFile.exists() || !isoFile.isFile) {
+            return ZipScanResult(emptyList(), false, "Không tìm thấy tệp ISO.")
+        }
+        val key = archiveCacheKey(isoFile)
+        archiveEntriesCache[key]?.let { return ZipScanResult(it, false) }
+
+        val (rawEntries, err) = scanIsoRawEntries(isoFile)
+        val uiEntries = rawEntries.map { raw ->
+            ArchiveEntryItem(
+                name = raw.relativePath,
+                size = if (raw.isDirectory) "" else formatSize(raw.dataLength.coerceAtLeast(0L)),
+                isFolder = raw.isDirectory
+            )
+        }
+        if (uiEntries.isNotEmpty()) {
+            archiveEntriesCache[key] = uiEntries
+        }
+        return ZipScanResult(
+            entries = uiEntries,
+            isEncrypted = false,
+            errorMessage = err
+        )
+    }
+
+    private fun extractIsoFileWithProgress(
+        isoFile: File,
+        baseDir: File,
+        selectedNames: Set<String>,
+        extractAll: Boolean,
+        onProgress: (Float) -> Unit
+    ): Int {
+        val (rawEntries, _) = scanIsoRawEntries(isoFile, maxEntries = 10_000)
+        val targets = rawEntries.filter { entry ->
+            val clean = entry.relativePath.replace('\\', '/').trim('/')
+            clean.isNotEmpty() && (
+                extractAll ||
+                    clean in selectedNames ||
+                    selectedNames.any { sel -> clean.startsWith("$sel/") }
+                )
+        }
+        if (targets.isEmpty()) return 0
+
+        var extractedCount = 0
+        val canonicalBase = baseDir.canonicalPath
+        val totalBytes = targets.sumOf { if (it.isDirectory) 0L else it.dataLength.coerceAtLeast(0L) }
+        val totalCount = targets.size.coerceAtLeast(1)
+        var doneBytes = 0L
+        var lastPct = -1
+        val buf = ByteArray(65536)
+
+        RandomAccessFile(isoFile, "r").use { raf ->
+            val isoLength = raf.length()
+            targets.forEachIndexed { idx, entry ->
+                val cleanEntryName = entry.relativePath.replace('\\', '/').trim('/')
+                val outFile = resolveUniqueArchiveOutputFile(baseDir, cleanEntryName, entry.isDirectory)
+                if (outFile != null) {
+                    val canonicalOut = outFile.canonicalPath
+                    if (canonicalOut.startsWith("$canonicalBase${File.separator}") || canonicalOut == canonicalBase) {
+                        if (entry.isDirectory) {
+                            if (outFile.mkdirs() || outFile.exists()) extractedCount++
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            val startOffset = entry.extentLba * ISO_SECTOR_SIZE
+                            val remainingCap = (isoLength - startOffset).coerceAtLeast(0L)
+                            val toCopy = entry.dataLength.coerceAtLeast(0L).coerceAtMost(remainingCap)
+                            if (startOffset >= 0L && toCopy >= 0L) {
+                                runCatching {
+                                    raf.seek(startOffset)
+                                    var left = toCopy
+                                    BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
+                                        while (left > 0L) {
+                                            val chunk = left.coerceAtMost(buf.size.toLong()).toInt()
+                                            val n = raf.read(buf, 0, chunk)
+                                            if (n <= 0) break
+                                            bos.write(buf, 0, n)
+                                            left -= n
+                                            doneBytes += n
+                                            if (totalBytes > 0L) {
+                                                val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
+                                                    .toInt()
+                                                    .coerceIn(0, 99)
+                                                if (pct != lastPct) {
+                                                    lastPct = pct
+                                                    onProgress(pct / 100f)
+                                                }
+                                            }
+                                        }
+                                        bos.flush()
+                                    }
+                                    extractedCount++
+                                }.onFailure {
+                                    runCatching { if (outFile.exists()) outFile.delete() }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (totalBytes <= 0L) {
+                    val pct = (((idx + 1).toFloat() / totalCount.toFloat()) * 100f)
+                        .toInt()
+                        .coerceIn(0, 99)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct / 100f)
+                    }
+                }
+            }
+        }
+        return extractedCount
+    }
+
+    private fun sanitizeIsoName(rawName: String, isDir: Boolean): String {
+        val ascii = Normalizer.normalize(rawName, Normalizer.Form.NFD)
+            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+            .uppercase(Locale.ROOT)
+            .replace(Regex("""[^A-Z0-9._-]"""), "_")
+            .trim('_')
+            .ifBlank { if (isDir) "DIR" else "FILE" }
+        return if (isDir) {
+            ascii.replace('.', '_').take(31)
+        } else {
+            val dotIdx = ascii.lastIndexOf('.')
+            if (dotIdx > 0) {
+                val stem = ascii.substring(0, dotIdx).replace('.', '_').take(24)
+                val ext = ascii.substring(dotIdx + 1).replace('.', '_').take(6)
+                if (ext.isNotEmpty()) "$stem.$ext" else stem
+            } else {
+                ascii.take(31)
+            }
+        }
+    }
+
+    private fun compressLocalSourcesToIso(
+        sourceFiles: List<File>,
+        outIsoFile: File,
+        onRangeProgress: (Float) -> Unit
+    ): Boolean {
+        data class IsoBuildNode(
+            val isoName: String,
+            val isDir: Boolean,
+            val sourceFile: File?,
+            val children: MutableList<IsoBuildNode> = mutableListOf(),
+            var lba: Long = 0L,
+            var byteSize: Long = 0L
+        )
+
+        fun buildNodeTree(file: File, usedNames: MutableSet<String>): IsoBuildNode? {
+            if (!file.exists()) return null
+            val isDir = file.isDirectory
+            var base = sanitizeIsoName(file.name, isDir)
+            if (base.lowercase(Locale.ROOT) in usedNames) {
+                var idx = 1
+                while ("${base}_$idx".lowercase(Locale.ROOT) in usedNames) idx++
+                base = "${base}_$idx"
+            }
+            usedNames.add(base.lowercase(Locale.ROOT))
+
+            val node = IsoBuildNode(
+                isoName = base,
+                isDir = isDir,
+                sourceFile = file,
+                byteSize = if (isDir) 0L else file.length().coerceAtLeast(0L)
+            )
+            if (isDir) {
+                val childUsed = mutableSetOf<String>()
+                file.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { ch ->
+                    buildNodeTree(ch, childUsed)?.let { node.children.add(it) }
+                }
+            }
+            return node
+        }
+
+        val rootUsed = mutableSetOf<String>()
+        val rootChildren = sourceFiles.mapNotNull { buildNodeTree(it, rootUsed) }
+        if (rootChildren.isEmpty()) return false
+
+        val allDirs = mutableListOf<IsoBuildNode>()
+        val allFiles = mutableListOf<IsoBuildNode>()
+        fun collectNodes(node: IsoBuildNode) {
+            if (node.isDir) {
+                allDirs.add(node)
+                node.children.forEach { collectNodes(it) }
+            } else {
+                allFiles.add(node)
+            }
+        }
+        rootChildren.forEach { collectNodes(it) }
+
+        fun buildDirRecordBytes(
+            recName: String,
+            isDir: Boolean,
+            lba: Long,
+            sizeBytes: Long,
+            isSpecial: Boolean
+        ): ByteArray {
+            val idBytes = if (isSpecial) {
+                byteArrayOf(recName.toInt().toByte())
+            } else {
+                recName.toByteArray(StandardCharsets.ISO_8859_1)
+            }
+            val rawLen = 33 + idBytes.size + (if (!isSpecial && idBytes.size % 2 == 0) 1 else 0)
+            val rec = ByteArray(rawLen)
+            rec[0] = rawLen.toByte()
+            writeLe32(rec, 2, lba)
+            writeBe32(rec, 6, lba)
+            writeLe32(rec, 10, sizeBytes)
+            writeBe32(rec, 14, sizeBytes)
+            val cal = Calendar.getInstance()
+            rec[18] = (cal.get(Calendar.YEAR) - 1900).coerceAtLeast(0).toByte()
+            rec[19] = (cal.get(Calendar.MONTH) + 1).toByte()
+            rec[20] = cal.get(Calendar.DAY_OF_MONTH).toByte()
+            rec[21] = cal.get(Calendar.HOUR_OF_DAY).toByte()
+            rec[22] = cal.get(Calendar.MINUTE).toByte()
+            rec[23] = cal.get(Calendar.SECOND).toByte()
+            rec[25] = (if (isDir) 0x02 else 0x00).toByte()
+            writeLe16(rec, 28, 1)
+            writeBe16(rec, 30, 1)
+            rec[32] = idBytes.size.toByte()
+            System.arraycopy(idBytes, 0, rec, 33, idBytes.size)
+            return rec
+        }
+
+        fun packRecordsToSectors(records: List<ByteArray>): ByteArray {
+            val out = ByteArrayOutputStream()
+            var curSector = ByteArray(ISO_SECTOR_SIZE)
+            var pos = 0
+            for (r in records) {
+                if (pos + r.size > ISO_SECTOR_SIZE) {
+                    out.write(curSector)
+                    curSector = ByteArray(ISO_SECTOR_SIZE)
+                    pos = 0
+                }
+                System.arraycopy(r, 0, curSector, pos, r.size)
+                pos += r.size
+            }
+            if (pos > 0 || out.size() == 0) {
+                out.write(curSector)
+            }
+            return out.toByteArray()
+        }
+
+        val rootLba = 18L
+
+        fun computeDirSectors(children: List<IsoBuildNode>, selfLba: Long, parentLba: Long): ByteArray {
+            val recs = mutableListOf<ByteArray>()
+            recs.add(buildDirRecordBytes("\u0000", true, selfLba, 0L, isSpecial = true))
+            recs.add(buildDirRecordBytes("\u0001", true, parentLba, 0L, isSpecial = true))
+            for (ch in children) {
+                recs.add(buildDirRecordBytes(ch.isoName, ch.isDir, ch.lba, ch.byteSize, isSpecial = false))
+            }
+            val packed = packRecordsToSectors(recs)
+            val dirSize = packed.size.toLong()
+            writeLe32(packed, 10, dirSize)
+            writeBe32(packed, 14, dirSize)
+            return packed
+        }
+
+        var nextLba = rootLba + 1L
+        for (d in allDirs) {
+            d.lba = nextLba
+            nextLba += 1L
+        }
+        for (f in allFiles) {
+            f.lba = nextLba
+            val fileSectors = ((f.byteSize + ISO_SECTOR_SIZE - 1L) / ISO_SECTOR_SIZE).coerceAtLeast(1L)
+            nextLba += fileSectors
+        }
+
+        val dirBytesByNode = HashMap<IsoBuildNode, ByteArray>()
+        for (d in allDirs) {
+            val rawPacked = computeDirSectors(d.children, d.lba, rootLba)
+            d.byteSize = rawPacked.size.toLong()
+            dirBytesByNode[d] = rawPacked
+        }
+        val rootPacked = computeDirSectors(rootChildren, rootLba, rootLba)
+        val rootSize = rootPacked.size.toLong()
+        val totalVolumeSectors = nextLba.coerceAtLeast(19L)
+
+        val pvd = ByteArray(ISO_SECTOR_SIZE)
+        pvd[0] = 1
+        System.arraycopy("CD001".toByteArray(StandardCharsets.US_ASCII), 0, pvd, 1, 5)
+        pvd[6] = 1
+        val sysId = "ANDROID".padEnd(32, ' ').toByteArray(StandardCharsets.US_ASCII)
+        System.arraycopy(sysId, 0, pvd, 8, 32)
+        val volId = "QUANLYTEP_ISO".padEnd(32, ' ').toByteArray(StandardCharsets.US_ASCII)
+        System.arraycopy(volId, 0, pvd, 40, 32)
+        writeLe32(pvd, 80, totalVolumeSectors)
+        writeBe32(pvd, 84, totalVolumeSectors)
+        writeLe16(pvd, 120, 1)
+        writeBe16(pvd, 122, 1)
+        writeLe16(pvd, 124, 1)
+        writeBe16(pvd, 126, 1)
+        writeLe16(pvd, 128, ISO_SECTOR_SIZE)
+        writeBe16(pvd, 130, ISO_SECTOR_SIZE)
+        val rootRec = buildDirRecordBytes("\u0000", true, rootLba, rootSize, isSpecial = true)
+        System.arraycopy(rootRec, 0, pvd, 156, rootRec.size.coerceAtMost(34))
+        pvd[881] = 1
+
+        val terminator = ByteArray(ISO_SECTOR_SIZE)
+        terminator[0] = 255.toByte()
+        System.arraycopy("CD001".toByteArray(StandardCharsets.US_ASCII), 0, terminator, 1, 5)
+        terminator[6] = 1
+
+        val totalFileBytes = allFiles.sumOf { it.byteSize }.coerceAtLeast(1L)
+        var writtenFileBytes = 0L
+        var lastPct = -1
+        val buf = ByteArray(65536)
+
+        fun reportIso(ratio: Float, force: Boolean = false) {
+            val clamped = ratio.coerceIn(0f, 1f)
+            val pct = (clamped * 100f).toInt()
+            if (force || pct != lastPct) {
+                lastPct = pct
+                onRangeProgress(clamped)
+            }
+        }
+
+        reportIso(0f, force = true)
+        BufferedOutputStream(FileOutputStream(outIsoFile), 65536).use { bos ->
+            bos.write(ByteArray(16 * ISO_SECTOR_SIZE))
+            bos.write(pvd)
+            bos.write(terminator)
+            bos.write(rootPacked)
+            for (d in allDirs) {
+                val bytes = dirBytesByNode[d] ?: ByteArray(ISO_SECTOR_SIZE)
+                bos.write(bytes)
+            }
+            for (f in allFiles) {
+                val src = f.sourceFile ?: continue
+                var fileWritten = 0L
+                BufferedInputStream(FileInputStream(src), 65536).use { bis ->
+                    while (true) {
+                        val n = bis.read(buf)
+                        if (n <= 0) break
+                        bos.write(buf, 0, n)
+                        fileWritten += n
+                        writtenFileBytes += n
+                        reportIso(writtenFileBytes.toFloat() / totalFileBytes.toFloat())
+                    }
+                }
+                val rem = (ISO_SECTOR_SIZE - (fileWritten % ISO_SECTOR_SIZE)) % ISO_SECTOR_SIZE
+                if (rem > 0L) {
+                    bos.write(ByteArray(rem.toInt()))
+                }
+            }
+            bos.flush()
+        }
+        reportIso(1f, force = true)
+        return outIsoFile.exists() && outIsoFile.length() > 0L
     }
 
     private fun splitNameAndExt(rawName: String): Pair<String, String> {
@@ -1549,8 +2073,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 val isSevenZ = item.name.endsWith(".7z", ignoreCase = true)
                 val isGzipTar = isTarGzipName(item.name)
                 val isTar = isGzipTar || item.name.endsWith(".tar", ignoreCase = true)
+                val isIso = isIsoName(item.name)
 
-                if (isRealLocalSource() && (isZip || isSevenZ || isTar)) {
+                if (isRealLocalSource() && (isZip || isSevenZ || isTar || isIso)) {
                     val archiveFile = resolveArchiveFile(item)
                     if (archiveFile != null && archiveFile.exists()) {
                         val syncedItem = item.copy(realFilePath = archiveFile.absolutePath)
@@ -1614,6 +2139,28 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                                 },
                                                 toastMessage = if (scan.entries.isEmpty() && !scan.isEncrypted) {
                                                     scan.errorMessage ?: "Không đọc được danh sách 7Z."
+                                                } else {
+                                                    null
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                isIso -> {
+                                    val scan = scanIsoArchive(archiveFile)
+                                    val updatedItem = syncedItem.copy(archiveEntries = scan.entries)
+                                    mainHandler.post {
+                                        if (uiState.archiveModalTarget?.id == item.id) {
+                                            uiState = uiState.copy(
+                                                archiveModalTarget = updatedItem,
+                                                archiveRequiresPassword = false,
+                                                archiveErrorMessage = if (scan.entries.isEmpty()) {
+                                                    scan.errorMessage ?: "Không đọc được cấu trúc ISO."
+                                                } else {
+                                                    null
+                                                },
+                                                toastMessage = if (scan.entries.isEmpty()) {
+                                                    scan.errorMessage ?: "Không đọc được cấu trúc ISO."
                                                 } else {
                                                     null
                                                 }
@@ -2580,8 +3127,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val isSevenZ = archive.name.endsWith(".7z", ignoreCase = true)
             val isGzipTar = isTarGzipName(archive.name)
             val isTar = isGzipTar || archive.name.endsWith(".tar", ignoreCase = true)
-            if (!isZip && !isSevenZ && !isTar) {
-                showToast("Hỗ trợ giải nén .zip, .apk, .7z, .tar, .tar.gz, .tgz.")
+            val isIso = isIsoName(archive.name)
+            if (!isZip && !isSevenZ && !isTar && !isIso) {
+                showToast("Hỗ trợ giải nén .zip, .apk, .7z, .tar, .tar.gz, .tgz, .iso.")
                 return
             }
 
@@ -2620,7 +3168,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val parentDir = File(uiState.currentPath())
             val existingNames = (parentDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
             val rawBaseSubName = archive.name.replace(
-                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
+                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar|iso)$""", RegexOption.IGNORE_CASE),
                 ""
             ) + "_giai_nen"
             val baseSubName = sanitizeEntrySegment(rawBaseSubName)
@@ -2702,6 +3250,16 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 selectedNames = selectedNames,
                                 extractAll = extractAll,
                                 passwordInput = passwordInput,
+                                onProgress = { ratio -> postProgress(ratio, statusPrefix) }
+                            )
+                            extractedCount > 0
+                        }
+                        isIso -> {
+                            extractedCount = extractIsoFileWithProgress(
+                                isoFile = archiveFile,
+                                baseDir = baseDir,
+                                selectedNames = selectedNames,
+                                extractAll = extractAll,
                                 onProgress = { ratio -> postProgress(ratio, statusPrefix) }
                             )
                             extractedCount > 0
@@ -2808,7 +3366,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
         if (intoSubfolder) {
             val baseName = archive.name.replace(
-                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE),
+                Regex("""\.(tar\.gz|zip|apk|xapk|apks|tar|tgz|7z|rar|iso)$""", RegexOption.IGNORE_CASE),
                 ""
             ) + "_giai_nen"
             val folderName = deduplicateName(baseName, true, currentList)
@@ -3006,11 +3564,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
         val cleanBase = baseNameInput.trim()
-            .replace(Regex("""\.(tar\.gz|zip|tar|tgz|7z|rar)$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.(tar\.gz|zip|tar|tgz|7z|rar|iso)$""", RegexOption.IGNORE_CASE), "")
             .ifBlank { "luu_tru_${uiState.source.id}" }
 
-        if (!ext.equals("zip", ignoreCase = true) && (isRealLocalSource() || uiState.source.isNetwork)) {
-            showToast("Định dạng .$ext chưa hỗ trợ, hãy chọn .zip.")
+        val cleanExt = ext.trim().lowercase(Locale.ROOT).ifBlank { "zip" }
+        val isIsoExt = cleanExt == "iso"
+        val isZipExt = cleanExt == "zip"
+
+        if (!isZipExt && !isIsoExt && (isRealLocalSource() || uiState.source.isNetwork)) {
+            showToast("Định dạng .$cleanExt chưa hỗ trợ, hãy chọn .zip hoặc .iso.")
             return
         }
 
@@ -3021,10 +3583,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 return
             }
             val existingNames = (targetDir.list()?.map { it.lowercase(Locale.ROOT) } ?: emptyList()).toSet()
-            var finalFileName = "$cleanBase.$ext"
+            var finalFileName = "$cleanBase.$cleanExt"
             var idx = 1
             while (finalFileName.lowercase(Locale.ROOT) in existingNames) {
-                finalFileName = "$cleanBase ($idx).$ext"
+                finalFileName = "$cleanBase ($idx).$cleanExt"
                 idx++
             }
             val outFile = File(targetDir, finalFileName)
@@ -3061,14 +3623,24 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (sourceFiles.isEmpty()) return@runCatching false
 
                     reportLocal(0f, force = true)
-                    val ok = compressLocalSourcesToZip(
-                        sourceFiles = sourceFiles,
-                        outZipFile = outFile,
-                        password = password,
-                        onRangeProgress = { innerRatio ->
-                            reportLocal(innerRatio * 0.99f)
-                        }
-                    )
+                    val ok = if (isIsoExt) {
+                        compressLocalSourcesToIso(
+                            sourceFiles = sourceFiles,
+                            outIsoFile = outFile,
+                            onRangeProgress = { innerRatio ->
+                                reportLocal(innerRatio * 0.99f)
+                            }
+                        )
+                    } else {
+                        compressLocalSourcesToZip(
+                            sourceFiles = sourceFiles,
+                            outZipFile = outFile,
+                            password = password,
+                            onRangeProgress = { innerRatio ->
+                                reportLocal(innerRatio * 0.99f)
+                            }
+                        )
+                    }
                     if (ok) {
                         reportLocal(1f, force = true)
                     }
@@ -3076,7 +3648,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 }.getOrDefault(false)
 
                 val msg = if (created) {
-                    if (password.isNotEmpty()) {
+                    if (!isIsoExt && password.isNotEmpty()) {
                         "Đã nén có mật khẩu \"$shortZipName\" (100%)."
                     } else {
                         "Đã nén \"$shortZipName\" (100%)."
@@ -3101,7 +3673,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val session = activeRemoteSession
         if (uiState.source.isNetwork && uiState.source in uiState.connectedSources && session != null) {
             val usedLower = cur.map { it.name.lowercase(Locale.ROOT) }.toSet()
-            val finalFileName = uniqueNameAgainstSet("$cleanBase.$ext", false, usedLower)
+            val finalFileName = uniqueNameAgainstSet("$cleanBase.$cleanExt", false, usedLower)
             val baseRemote = uiState.currentPath().trimEnd('/')
             val remoteZipTarget = if (baseRemote.isBlank()) "/$finalFileName" else "$baseRemote/$finalFileName"
             val shortZipName = fitDisplayText(finalFileName, 22)
@@ -3130,7 +3702,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     }
                 }
 
-                val outZipLocal = File(cacheRoot, finalFileName)
+                val outArchiveLocal = File(cacheRoot, finalFileName)
                 val created = runCatching {
                     cacheRoot.mkdirs()
                     kotlinx.coroutines.runBlocking {
@@ -3234,19 +3806,29 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                         if (downloadedSources.isEmpty()) return@runBlocking false
 
-                        val zipOk = compressLocalSourcesToZip(
-                            sourceFiles = downloadedSources,
-                            outZipFile = outZipLocal,
-                            password = password,
-                            onRangeProgress = { zipInner ->
-                                reportNetwork(0.45f + zipInner * 0.49f)
-                            }
-                        )
-                        if (!zipOk) return@runBlocking false
+                        val packOk = if (isIsoExt) {
+                            compressLocalSourcesToIso(
+                                sourceFiles = downloadedSources,
+                                outIsoFile = outArchiveLocal,
+                                onRangeProgress = { inner ->
+                                    reportNetwork(0.45f + inner * 0.49f)
+                                }
+                            )
+                        } else {
+                            compressLocalSourcesToZip(
+                                sourceFiles = downloadedSources,
+                                outZipFile = outArchiveLocal,
+                                password = password,
+                                onRangeProgress = { zipInner ->
+                                    reportNetwork(0.45f + zipInner * 0.49f)
+                                }
+                            )
+                        }
+                        if (!packOk) return@runBlocking false
 
-                        val zipTotalBytes = outZipLocal.length().coerceAtLeast(1L)
+                        val zipTotalBytes = outArchiveLocal.length().coerceAtLeast(1L)
                         var uploadedBytes = 0L
-                        BufferedInputStream(FileInputStream(outZipLocal), 65536).use { input ->
+                        BufferedInputStream(FileInputStream(outArchiveLocal), 65536).use { input ->
                             BufferedOutputStream(session.openOutputStream(remoteZipTarget), 65536).use { output ->
                                 while (true) {
                                     val n = input.read(buf)
@@ -3274,7 +3856,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 runCatching { cacheRoot.deleteRecursively() }
 
                 val msg = if (created) {
-                    if (password.isNotEmpty()) {
+                    if (!isIsoExt && password.isNotEmpty()) {
                         "Đã nén có mật khẩu \"$shortZipName\" (100%)."
                     } else {
                         "Đã nén \"$shortZipName\" (100%)."
@@ -3294,13 +3876,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
 
-        val fileName = deduplicateName("$cleanBase.$ext", false, cur)
+        val fileName = deduplicateName("$cleanBase.$cleanExt", false, cur)
         val shortZipName = fitDisplayText(fileName, 22)
         val archiveNode = FileNode(
             name = fileName,
             isFolder = false,
             size = "4,4 MB",
-            notes = if (password.isNotEmpty()) "Nén có mật khẩu ${chosen.size} mục (.$ext)" else "Nén ${chosen.size} mục (.$ext)",
+            notes = if (!isIsoExt && password.isNotEmpty()) "Nén có mật khẩu ${chosen.size} mục (.$cleanExt)" else "Nén ${chosen.size} mục (.$cleanExt)",
             archiveEntries = chosen.map { ArchiveEntryItem(it.name, it.size.ifBlank { "1,0 MB" }, it.isFolder) }
         )
         cur.add(0, archiveNode)
