@@ -99,7 +99,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
                         modifier = Modifier
@@ -110,7 +110,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                         border = BorderStroke(1.dp, colors.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -120,8 +120,35 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                     .clip(CircleShape)
                                     .background(Color(state.source.dotColorHex))
                             )
-                            Text(meta.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
+                            Text(
+                                text = meta.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Text(
+                            text = "${formatSize(meta.usedBytes)} / ${formatSize(meta.totalBytes)} ($pct%) • Trống ${formatSize(freeBytes)}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.text,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
                     }
 
                     Box {
@@ -224,47 +251,19 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Text(
-                                text = "${formatSize(meta.usedBytes)} / ${formatSize(meta.totalBytes)} ($pct%) • Trống ${formatSize(freeBytes)}",
-                                fontSize = 11.sp,
-                                color = colors.text,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = meta.shortTag,
-                            fontSize = 11.sp,
-                            color = colors.textSecondary,
-                            maxLines = 1
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { pct / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.5.dp)
-                            .clip(CircleShape),
-                        color = when {
-                            pct >= 90 -> colors.danger
-                            pct >= 75 -> colors.warning
-                            else -> colors.accent
-                        },
-                        trackColor = colors.surface3
-                    )
-                }
+                LinearProgressIndicator(
+                    progress = { pct / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                        .clip(CircleShape),
+                    color = when {
+                        pct >= 90 -> colors.danger
+                        pct >= 75 -> colors.warning
+                        else -> colors.accent
+                    },
+                    trackColor = colors.surface3
+                )
 
                 if (state.folderStack.isNotEmpty()) {
                     Row(
