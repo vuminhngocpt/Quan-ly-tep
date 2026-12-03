@@ -13,25 +13,31 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vuminhngoc.quanlytep.model.StorageSource
 import com.vuminhngoc.quanlytep.ui.FileManagerScreen
 import com.vuminhngoc.quanlytep.ui.theme.QuanLyTepTheme
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
 
+private const val KEY_REQUESTED_ALL_FILES = "requested_all_files_access"
+
 class MainActivity : ComponentActivity() {
 
     private var hasRequestedAllFilesAccess = false
+    private var fileManagerViewModel: FileManagerViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hasRequestedAllFilesAccess = savedInstanceState?.getBoolean(KEY_REQUESTED_ALL_FILES, false) ?: false
         enableEdgeToEdge()
         val appContext = applicationContext
 
         setContent {
-            val viewModel = remember(appContext) { FileManagerViewModel(appContext) }
+            val viewModel = remember(appContext) {
+                FileManagerViewModel(appContext).also { fileManagerViewModel = it }
+            }
             val state = viewModel.uiState
             val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -39,7 +45,7 @@ class MainActivity : ComponentActivity() {
                 requestAllFilesAccessIfNeeded()
             }
 
-            DisposableEffect(lifecycleOwner) {
+            DisposableEffect(lifecycleOwner, viewModel) {
                 viewModel.refreshRealStorageMetadata(StorageSource.DEVICE)
                 viewModel.refreshRealStorageMetadata(StorageSource.SD)
 
@@ -47,7 +53,7 @@ class MainActivity : ComponentActivity() {
                     if (event == Lifecycle.Event.ON_RESUME) {
                         viewModel.refreshRealStorageMetadata(StorageSource.DEVICE)
                         viewModel.refreshRealStorageMetadata(StorageSource.SD)
-                        viewModel.refreshRealStorageMetadata(state.source)
+                        viewModel.refreshRealStorageMetadata(viewModel.uiState.source)
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -68,6 +74,19 @@ class MainActivity : ComponentActivity() {
                 FileManagerScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_REQUESTED_ALL_FILES, hasRequestedAllFilesAccess)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            fileManagerViewModel?.releasePlayer()
+            fileManagerViewModel = null
+        }
+        super.onDestroy()
     }
 
     private fun requestAllFilesAccessIfNeeded() {
