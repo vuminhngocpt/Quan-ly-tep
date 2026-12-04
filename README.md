@@ -27,6 +27,7 @@
  - 04/12/2026 cập nhật tính năng giải nén tệp iso 
    
  ## Tải Về 
+  - Bản ổn định tele link https://t.me/vmnstudios/27
 
   - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
   - https://github.com/vuminhngocpt/Quan-ly-tep/actions
