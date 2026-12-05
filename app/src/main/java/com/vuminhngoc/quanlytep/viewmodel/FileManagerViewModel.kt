@@ -2471,7 +2471,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val baseRemote = uiState.currentPath().trimEnd('/')
             val remoteTarget = if (baseRemote.isBlank()) "/$finalName" else "$baseRemote/$finalName"
             val src = uiState.source
-            val showHidden = uiState.settings.showHidden
             val shortName = fitDisplayText(finalName, 24)
 
             uiState = uiState.copy(createModalKind = null)
@@ -2674,10 +2673,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         uiState = uiState.copy(docModalTarget = null)
     }
 
-    private fun updateDocInTrees(
-        itemId: String,
-        transform: (FileNode) -> FileNode
-    ): Pair>, FileNode?> {
+    private fun updateDocInTrees(itemId: String, transform: (FileNode) -> FileNode): Pair>, FileNode?> {
         val currentList = uiState.currentRawItems().map { item -> if (item.id == itemId) transform(item) else item }
         val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, currentList)
         val updatedItem = currentList.find { it.id == itemId } ?: uiState.docModalTarget?.takeIf { it.id == itemId }?.let(transform)
