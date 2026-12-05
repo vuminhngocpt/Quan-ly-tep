@@ -50,6 +50,7 @@ import java.text.Normalizer
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -64,6 +65,8 @@ private const val KEY_CONFIRM_DELETE = "confirm_delete"
 private const val KEY_USE_REAL_STORAGE = "use_real_device_storage"
 
 private const val ISO_SECTOR_SIZE = 2048
+
+private class CompressCancelledException : RuntimeException("Đã hủy nén")
 
 private data class IsoRawEntry(
     val relativePath: String,
@@ -292,6 +295,8 @@ data class FileManagerUiState(
     val toastMessage: String? = null,
     val operationProgress: Float? = null,
     val operationLabel: String? = null,
+    val operationPaused: Boolean = false,
+    val operationCanPauseAndCancel: Boolean = false,
     val longPressTarget: FileNode? = null,
     val showAllSourcesModal: Boolean = false,
     val createModalKind: String? = null,
@@ -410,6 +415,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     private var activeRemoteSource: StorageSource? = null
     private var activeRemoteSession: RemoteSession? = null
+
+    private val compressPausedFlag = AtomicBoolean(false)
+    private val compressCancelledFlag = AtomicBoolean(false)
+    private var activeCompressOutputFile: File? = null
+    private var activeCompressTempDir: File? = null
+    private var activeCompressRemoteTarget: String? = null
+    private var activeCompressPrefix: String = ""
+    private var activeCompressLastRatio: Float = 0f
 
     private fun closeActiveRemoteSession() {
         val session = activeRemoteSession
@@ -582,6 +595,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun releasePlayer() {
+        compressCancelledFlag.set(true)
+        compressPausedFlag.set(false)
         closeActiveRemoteSession()
         mainHandler.removeCallbacksAndMessages(null)
         stopAudioTicker()
@@ -604,7 +619,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val applyUpdate = {
             uiState = uiState.copy(
                 operationProgress = clamped,
-                operationLabel = shortLabel
+                operationLabel = shortLabel,
+                operationPaused = false,
+                operationCanPauseAndCancel = false
             )
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -618,7 +635,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val applyClear = {
             uiState = uiState.copy(
                 operationProgress = null,
-                operationLabel = null
+                operationLabel = null,
+                operationPaused = false,
+                operationCanPauseAndCancel = false
             )
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -628,24 +647,119 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
     }
 
-    private fun postProgress(fraction: Float, prefix: String) {
+    fun togglePauseOperation() {
+        if (!uiState.operationCanPauseAndCancel || uiState.operationProgress == null) return
+        val nextPaused = !uiState.operationPaused
+        compressPausedFlag.set(nextPaused)
+        val pct = ((uiState.operationProgress ?: activeCompressLastRatio) * 100f).toInt()
+        val basePrefix = fitDisplayText(activeCompressPrefix.ifBlank { uiState.operationLabel ?: "Đang nén" }, 24)
+        val nextLabel = if (nextPaused) {
+            "$basePrefix • $pct% (Tạm dừng)"
+        } else {
+            "$basePrefix • $pct%"
+        }
+        uiState = uiState.copy(
+            operationPaused = nextPaused,
+            operationLabel = nextLabel,
+            toastMessage = if (nextPaused) "Đã tạm dừng nén." else "Tiếp tục nén."
+        )
+    }
+
+    fun cancelOperation() {
+        if (!uiState.operationCanPauseAndCancel && uiState.operationProgress == null) return
+        compressCancelledFlag.set(true)
+        compressPausedFlag.set(false)
+
+        val partialFile = activeCompressOutputFile
+        val tempDir = activeCompressTempDir
+        val remotePath = activeCompressRemoteTarget
+        val session = activeRemoteSession
+
+        activeCompressOutputFile = null
+        activeCompressTempDir = null
+        activeCompressRemoteTarget = null
+        activeCompressPrefix = ""
+        activeCompressLastRatio = 0f
+
+        uiState = uiState.copy(
+            operationProgress = null,
+            operationLabel = null,
+            operationPaused = false,
+            operationCanPauseAndCancel = false,
+            toastMessage = "Đã hủy nén tệp."
+        )
+
+        Thread {
+            runCatching { if (partialFile != null && partialFile.exists()) partialFile.delete() }
+            runCatching { if (tempDir != null && tempDir.exists()) tempDir.deleteRecursively() }
+            if (session != null && !remotePath.isNullOrBlank()) {
+                runCatching {
+                    kotlinx.coroutines.runBlocking { session.delete(remotePath) }
+                }
+            }
+        }.start()
+    }
+
+    private fun awaitCompressResumeOrCancel() {
+        if (compressCancelledFlag.get()) {
+            throw CompressCancelledException()
+        }
+        while (compressPausedFlag.get()) {
+            if (compressCancelledFlag.get()) {
+                throw CompressCancelledException()
+            }
+            try {
+                Thread.sleep(100L)
+            } catch (_: InterruptedException) {
+                throw CompressCancelledException()
+            }
+        }
+        if (compressCancelledFlag.get()) {
+            throw CompressCancelledException()
+        }
+    }
+
+    private fun postProgress(fraction: Float, prefix: String, allowPauseCancel: Boolean = false) {
+        if (compressCancelledFlag.get()) return
         val clamped = fraction.coerceIn(0f, 1f)
+        activeCompressLastRatio = clamped
+        if (allowPauseCancel && prefix.isNotBlank()) {
+            activeCompressPrefix = prefix
+        }
         val percent = (clamped * 100f).toInt()
-        val shortPrefix = fitDisplayText(prefix, 28)
+        val shortPrefix = fitDisplayText(prefix, 26)
         mainHandler.post {
+            if (compressCancelledFlag.get()) return@post
+            val isPaused = allowPauseCancel && compressPausedFlag.get()
+            val labelText = if (isPaused) {
+                "$shortPrefix • $percent% (Tạm dừng)"
+            } else {
+                "$shortPrefix • $percent%"
+            }
             uiState = uiState.copy(
                 operationProgress = clamped,
-                operationLabel = "$shortPrefix • $percent%",
-                toastMessage = "$shortPrefix ($percent%)"
+                operationLabel = labelText,
+                operationPaused = isPaused,
+                operationCanPauseAndCancel = allowPauseCancel,
+                toastMessage = if (isPaused) uiState.toastMessage else "$shortPrefix ($percent%)"
             )
         }
     }
 
     private fun clearProgress() {
+        activeCompressOutputFile = null
+        activeCompressTempDir = null
+        activeCompressRemoteTarget = null
+        activeCompressPrefix = ""
+        activeCompressLastRatio = 0f
+        compressPausedFlag.set(false)
+        compressCancelledFlag.set(false)
         mainHandler.post {
             uiState = uiState.copy(
                 operationProgress = null,
-                operationLabel = null
+                operationLabel = null,
+                operationPaused = false,
+                operationCanPauseAndCancel = false
             )
         }
     }
@@ -1103,6 +1217,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         outIsoFile: File,
         onRangeProgress: (Float) -> Unit
     ): Boolean {
+        awaitCompressResumeOrCancel()
+
         data class IsoBuildNode(
             val isoName: String,
             val isDir: Boolean,
@@ -1113,6 +1229,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         )
 
         fun buildNodeTree(file: File, usedNames: MutableSet<String>): IsoBuildNode? {
+            awaitCompressResumeOrCancel()
             if (!file.exists()) return null
             val isDir = file.isDirectory
             var base = sanitizeIsoName(file.name, isDir)
@@ -1290,6 +1407,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             bos.write(terminator)
             bos.write(rootPacked)
             for (d in allDirs) {
+                awaitCompressResumeOrCancel()
                 val bytes = dirBytesByNode[d] ?: ByteArray(ISO_SECTOR_SIZE)
                 bos.write(bytes)
             }
@@ -1298,6 +1416,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 var fileWritten = 0L
                 BufferedInputStream(FileInputStream(src), 65536).use { bis ->
                     while (true) {
+                        awaitCompressResumeOrCancel()
                         val n = bis.read(buf)
                         if (n <= 0) break
                         bos.write(buf, 0, n)
@@ -1311,8 +1430,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     bos.write(ByteArray(rem.toInt()))
                 }
             }
+            awaitCompressResumeOrCancel()
             bos.flush()
         }
+        awaitCompressResumeOrCancel()
         reportIso(1f, force = true)
         return outIsoFile.exists() && outIsoFile.length() > 0L
     }
@@ -2415,6 +2536,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 longPressTarget = null,
                 operationProgress = 0f,
                 operationLabel = "$statusPrefix • 0%",
+                operationPaused = false,
+                operationCanPauseAndCancel = false,
                 toastMessage = "$statusPrefix (0%)"
             )
 
@@ -2549,6 +2672,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         clipboard = if (isMove && successCount > 0) null else clip,
                         operationProgress = null,
                         operationLabel = null,
+                        operationPaused = false,
+                        operationCanPauseAndCancel = false,
                         toastMessage = fitDisplayText(msg, 76)
                     )
                     refreshRealStorageMetadata(targetSource)
@@ -2590,6 +2715,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             longPressTarget = null,
             operationProgress = null,
             operationLabel = null,
+            operationPaused = false,
+            operationCanPauseAndCancel = false,
             toastMessage = "Đã dán ${inserted.size} mục$movedNote (100%)."
         )
     }
@@ -3203,6 +3330,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 archiveErrorMessage = null,
                 operationProgress = 0f,
                 operationLabel = "$statusPrefix • 0%",
+                operationPaused = false,
+                operationCanPauseAndCancel = false,
                 toastMessage = "$statusPrefix (0%)"
             )
 
@@ -3333,6 +3462,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             archiveErrorMessage = resultMsg,
                             operationProgress = null,
                             operationLabel = null,
+                            operationPaused = false,
+                            operationCanPauseAndCancel = false,
                             toastMessage = fitDisplayText(resultMsg, 76)
                         )
                     } else {
@@ -3342,6 +3473,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             archiveErrorMessage = null,
                             operationProgress = null,
                             operationLabel = null,
+                            operationPaused = false,
+                            operationCanPauseAndCancel = false,
                             toastMessage = fitDisplayText(resultMsg, 76)
                         )
                         if (extractedCount > 0) {
@@ -3386,6 +3519,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             archiveErrorMessage = null,
             operationProgress = null,
             operationLabel = null,
+            operationPaused = false,
+            operationCanPauseAndCancel = false,
             toastMessage = if (intoSubfolder) {
                 "Đã giải nén ${extractedNodes.size} mục vào thư mục con (100%)."
             } else {
@@ -3410,12 +3545,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val result = mutableListOf<Pair<File, String>>()
         val rootRel = baseFolder.name.ifBlank { "thu_muc" }
         fun walk(cur: File, rel: String) {
+            awaitCompressResumeOrCancel()
             val children = cur.listFiles().orEmpty()
             if (children.isEmpty()) {
                 result.add(cur to "$rel/")
                 return
             }
             for (child in children) {
+                awaitCompressResumeOrCancel()
                 val nextRel = "$rel/${child.name}"
                 if (child.isDirectory) {
                     walk(child, nextRel)
@@ -3434,6 +3571,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         password: String,
         onRangeProgress: (Float) -> Unit
     ): Boolean {
+        awaitCompressResumeOrCancel()
         val allEntries = sourceFiles.flatMap { collectLocalZipEntries(it, it) }
         if (allEntries.isEmpty()) return false
 
@@ -3458,6 +3596,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val buf = ByteArray(65536)
             ZipOutputStream(BufferedOutputStream(FileOutputStream(outZipFile), 65536)).use { zos ->
                 for ((srcFile, entryName) in allEntries) {
+                    awaitCompressResumeOrCancel()
                     if (srcFile.isDirectory) {
                         val dirName = if (entryName.endsWith("/")) entryName else "$entryName/"
                         zos.putNextEntry(ZipEntry(dirName))
@@ -3467,6 +3606,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         zos.putNextEntry(ZipEntry(entryName))
                         BufferedInputStream(FileInputStream(srcFile), 65536).use { bis ->
                             while (true) {
+                                awaitCompressResumeOrCancel()
                                 val n = bis.read(buf)
                                 if (n <= 0) break
                                 zos.write(buf, 0, n)
@@ -3504,6 +3644,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val monitor = zf.progressMonitor
 
             sourceFiles.forEachIndexed { idx, srcFile ->
+                awaitCompressResumeOrCancel()
                 val itemEntries = collectLocalZipEntries(srcFile, srcFile)
                 val itemBytes = itemEntries.sumOf { (f, _) -> if (f.isFile) f.length().coerceAtLeast(0L) else 0L }
                 val baseRatio = if (totalBytes > 0L) {
@@ -3524,13 +3665,23 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 }
 
                 while (monitor.state == ProgressMonitor.State.BUSY) {
-                    val innerPct = (monitor.percentDone.coerceIn(0, 100)) / 100f
-                    reportInner(baseRatio + spanRatio * innerPct)
+                    if (compressCancelledFlag.get()) {
+                        runCatching { monitor.cancelAllTasks() }
+                        throw CompressCancelledException()
+                    }
+                    if (!compressPausedFlag.get()) {
+                        val innerPct = (monitor.percentDone.coerceIn(0, 100)) / 100f
+                        reportInner(baseRatio + spanRatio * innerPct)
+                    }
                     try {
                         Thread.sleep(120L)
                     } catch (_: InterruptedException) {
-                        break
+                        throw CompressCancelledException()
                     }
+                }
+
+                if (compressCancelledFlag.get()) {
+                    throw CompressCancelledException()
                 }
 
                 if (monitor.result == ProgressMonitor.Result.ERROR) {
@@ -3548,6 +3699,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
         }
 
+        awaitCompressResumeOrCancel()
         reportInner(1f, force = true)
         return outZipFile.exists() && outZipFile.length() > 0L
     }
@@ -3595,71 +3747,107 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val statusPrefix = "Nén $shortZipName"
             val targetSource = uiState.source
 
+            compressPausedFlag.set(false)
+            compressCancelledFlag.set(false)
+            activeCompressOutputFile = outFile
+            activeCompressTempDir = null
+            activeCompressRemoteTarget = null
+            activeCompressPrefix = statusPrefix
+            activeCompressLastRatio = 0f
+
             uiState = uiState.copy(
                 showCompressModal = false,
                 selectedIds = emptySet(),
                 selectMode = false,
                 operationProgress = 0f,
                 operationLabel = "$statusPrefix • 0%",
+                operationPaused = false,
+                operationCanPauseAndCancel = true,
                 toastMessage = "$statusPrefix (0%)"
             )
 
             Thread {
                 var lastPct = -1
                 fun reportLocal(ratio: Float, force: Boolean = false) {
+                    if (compressCancelledFlag.get()) return
                     val clamped = ratio.coerceIn(0f, 1f)
                     val pct = (clamped * 100f).toInt()
                     if (force || pct != lastPct) {
                         lastPct = pct
-                        postProgress(clamped, statusPrefix)
+                        postProgress(clamped, statusPrefix, allowPauseCancel = true)
                     }
                 }
 
-                val created = runCatching {
+                var cancelled = false
+                val created = try {
+                    awaitCompressResumeOrCancel()
                     val sourceFiles = chosen.mapNotNull { node ->
                         val f = File(node.realFilePath ?: "$basePath/${node.name}")
                         if (f.exists()) f else null
                     }
-                    if (sourceFiles.isEmpty()) return@runCatching false
-
-                    reportLocal(0f, force = true)
-                    val ok = if (isIsoExt) {
-                        compressLocalSourcesToIso(
-                            sourceFiles = sourceFiles,
-                            outIsoFile = outFile,
-                            onRangeProgress = { innerRatio ->
-                                reportLocal(innerRatio * 0.99f)
-                            }
-                        )
+                    if (sourceFiles.isEmpty()) {
+                        false
                     } else {
-                        compressLocalSourcesToZip(
-                            sourceFiles = sourceFiles,
-                            outZipFile = outFile,
-                            password = password,
-                            onRangeProgress = { innerRatio ->
-                                reportLocal(innerRatio * 0.99f)
-                            }
-                        )
+                        reportLocal(0f, force = true)
+                        val ok = if (isIsoExt) {
+                            compressLocalSourcesToIso(
+                                sourceFiles = sourceFiles,
+                                outIsoFile = outFile,
+                                onRangeProgress = { innerRatio ->
+                                    reportLocal(innerRatio * 0.99f)
+                                }
+                            )
+                        } else {
+                            compressLocalSourcesToZip(
+                                sourceFiles = sourceFiles,
+                                outZipFile = outFile,
+                                password = password,
+                                onRangeProgress = { innerRatio ->
+                                    reportLocal(innerRatio * 0.99f)
+                                }
+                            )
+                        }
+                        if (ok) {
+                            awaitCompressResumeOrCancel()
+                            reportLocal(1f, force = true)
+                        }
+                        ok
                     }
-                    if (ok) {
-                        reportLocal(1f, force = true)
+                } catch (_: CompressCancelledException) {
+                    cancelled = true
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                    false
+                } catch (_: Exception) {
+                    if (compressCancelledFlag.get()) {
+                        cancelled = true
+                        runCatching { if (outFile.exists()) outFile.delete() }
                     }
-                    ok
-                }.getOrDefault(false)
+                    false
+                }
 
-                val msg = if (created) {
-                    if (!isIsoExt && password.isNotEmpty()) {
-                        "Đã nén có mật khẩu \"$shortZipName\" (100%)."
-                    } else {
-                        "Đã nén \"$shortZipName\" (100%)."
+                activeCompressOutputFile = null
+                activeCompressPrefix = ""
+                activeCompressLastRatio = 0f
+                compressPausedFlag.set(false)
+                compressCancelledFlag.set(false)
+
+                val msg = when {
+                    cancelled -> "Đã hủy nén \"$shortZipName\"."
+                    created -> {
+                        if (!isIsoExt && password.isNotEmpty()) {
+                            "Đã nén có mật khẩu \"$shortZipName\" (100%)."
+                        } else {
+                            "Đã nén \"$shortZipName\" (100%)."
+                        }
                     }
-                } else {
-                    "Nén thất bại. Kiểm tra quyền và dung lượng."
+                    else -> "Nén thất bại. Kiểm tra quyền và dung lượng."
                 }
                 mainHandler.post {
                     uiState = uiState.copy(
                         operationProgress = null,
                         operationLabel = null,
+                        operationPaused = false,
+                        operationCanPauseAndCancel = false,
                         toastMessage = fitDisplayText(msg, 76)
                     )
                     if (created) {
@@ -3681,6 +3869,15 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val targetSource = uiState.source
             val showHidden = uiState.settings.showHidden
             val cacheRoot = File(appContext?.cacheDir ?: File(System.getProperty("java.io.tmpdir", "/tmp")), "remote_compress_${System.currentTimeMillis()}")
+            val outArchiveLocal = File(cacheRoot, finalFileName)
+
+            compressPausedFlag.set(false)
+            compressCancelledFlag.set(false)
+            activeCompressOutputFile = outArchiveLocal
+            activeCompressTempDir = cacheRoot
+            activeCompressRemoteTarget = remoteZipTarget
+            activeCompressPrefix = statusPrefix
+            activeCompressLastRatio = 0f
 
             uiState = uiState.copy(
                 showCompressModal = false,
@@ -3688,22 +3885,26 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 selectMode = false,
                 operationProgress = 0f,
                 operationLabel = "$statusPrefix • 0%",
+                operationPaused = false,
+                operationCanPauseAndCancel = true,
                 toastMessage = "$statusPrefix (0%)"
             )
 
             Thread {
                 var lastPct = -1
                 fun reportNetwork(ratio: Float, force: Boolean = false) {
+                    if (compressCancelledFlag.get()) return
                     val clamped = ratio.coerceIn(0f, 1f)
                     val pct = (clamped * 100f).toInt()
                     if (force || pct != lastPct) {
                         lastPct = pct
-                        postProgress(clamped, statusPrefix)
+                        postProgress(clamped, statusPrefix, allowPauseCancel = true)
                     }
                 }
 
-                val outArchiveLocal = File(cacheRoot, finalFileName)
-                val created = runCatching {
+                var cancelled = false
+                val created = try {
+                    awaitCompressResumeOrCancel()
                     cacheRoot.mkdirs()
                     kotlinx.coroutines.runBlocking {
                         data class RemoteItemSpec(
@@ -3736,12 +3937,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             isFolder: Boolean,
                             knownSize: Long
                         ) {
+                            awaitCompressResumeOrCancel()
                             if (!isFolder) {
                                 localTarget.parentFile?.mkdirs()
                                 var fileDone = 0L
                                 session.openInputStream(remotePath).use { input ->
                                     BufferedOutputStream(FileOutputStream(localTarget), 65536).use { output ->
                                         while (true) {
+                                            awaitCompressResumeOrCancel()
                                             val n = input.read(buf)
                                             if (n <= 0) break
                                             output.write(buf, 0, n)
@@ -3764,6 +3967,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                     return
                                 }
                                 for (child in children) {
+                                    awaitCompressResumeOrCancel()
                                     val childRemote = child.realFilePath?.takeIf { it.isNotBlank() }
                                         ?: "${remotePath.trimEnd('/')}/${child.name}"
                                     val childLocal = File(localTarget, child.name)
@@ -3780,6 +3984,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         reportNetwork(0f, force = true)
                         val downloadedSources = mutableListOf<File>()
                         for (node in chosen) {
+                            awaitCompressResumeOrCancel()
                             val rPath = node.realFilePath?.takeIf { it.isNotBlank() }
                                 ?: "${baseRemote.ifBlank { "/" }.trimEnd('/')}/${node.name}"
                             val lPath = File(cacheRoot, "src/${node.name}")
@@ -3826,11 +4031,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         }
                         if (!packOk) return@runBlocking false
 
+                        awaitCompressResumeOrCancel()
                         val zipTotalBytes = outArchiveLocal.length().coerceAtLeast(1L)
                         var uploadedBytes = 0L
                         BufferedInputStream(FileInputStream(outArchiveLocal), 65536).use { input ->
                             BufferedOutputStream(session.openOutputStream(remoteZipTarget), 65536).use { output ->
                                 while (true) {
+                                    awaitCompressResumeOrCancel()
                                     val n = input.read(buf)
                                     if (n <= 0) break
                                     output.write(buf, 0, n)
@@ -3841,9 +4048,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             }
                         }
 
+                        awaitCompressResumeOrCancel()
                         val refreshed = session.listDirectory(baseRemote.ifBlank { "/" }, showHidden)
                         mainHandler.post {
-                            if (uiState.source == targetSource) {
+                            if (uiState.source == targetSource && !compressCancelledFlag.get()) {
                                 uiState = uiState.copy(trees = uiState.trees + (targetSource to refreshed))
                             }
                         }
@@ -3851,24 +4059,49 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         reportNetwork(1f, force = true)
                         true
                     }
-                }.getOrElse { false }
+                } catch (_: CompressCancelledException) {
+                    cancelled = true
+                    runCatching {
+                        kotlinx.coroutines.runBlocking { session.delete(remoteZipTarget) }
+                    }
+                    false
+                } catch (_: Exception) {
+                    if (compressCancelledFlag.get()) {
+                        cancelled = true
+                        runCatching {
+                            kotlinx.coroutines.runBlocking { session.delete(remoteZipTarget) }
+                        }
+                    }
+                    false
+                }
 
                 runCatching { cacheRoot.deleteRecursively() }
+                activeCompressOutputFile = null
+                activeCompressTempDir = null
+                activeCompressRemoteTarget = null
+                activeCompressPrefix = ""
+                activeCompressLastRatio = 0f
+                compressPausedFlag.set(false)
+                compressCancelledFlag.set(false)
 
-                val msg = if (created) {
-                    if (!isIsoExt && password.isNotEmpty()) {
-                        "Đã nén có mật khẩu \"$shortZipName\" (100%)."
-                    } else {
-                        "Đã nén \"$shortZipName\" (100%)."
+                val msg = when {
+                    cancelled -> "Đã hủy nén \"$shortZipName\"."
+                    created -> {
+                        if (!isIsoExt && password.isNotEmpty()) {
+                            "Đã nén có mật khẩu \"$shortZipName\" (100%)."
+                        } else {
+                            "Đã nén \"$shortZipName\" (100%)."
+                        }
                     }
-                } else {
-                    "Nén trên ${targetSource.label} thất bại."
+                    else -> "Nén trên ${targetSource.label} thất bại."
                 }
 
                 mainHandler.post {
                     uiState = uiState.copy(
                         operationProgress = null,
                         operationLabel = null,
+                        operationPaused = false,
+                        operationCanPauseAndCancel = false,
                         toastMessage = fitDisplayText(msg, 76)
                     )
                 }
@@ -3894,6 +4127,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             selectMode = false,
             operationProgress = null,
             operationLabel = null,
+            operationPaused = false,
+            operationCanPauseAndCancel = false,
             toastMessage = "Đã nén \"$shortZipName\" (100%)."
         )
     }
