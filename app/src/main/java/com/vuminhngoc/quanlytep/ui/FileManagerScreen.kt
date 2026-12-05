@@ -533,7 +533,10 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             color = colors.surface2,
-                            border = BorderStroke(1.dp, colors.accent)
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.operationPaused) colors.warning else colors.accent
+                            )
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -548,18 +551,61 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                         text = state.operationLabel ?: "Đang xử lý...",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = colors.accentText,
+                                        color = if (state.operationPaused) colors.warning else colors.accentText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "${(progress.coerceIn(0f, 1f) * 100f).toInt()}%",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = colors.text
                                     )
+                                    if (state.operationCanPauseAndCancel) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .clickable { viewModel.togglePauseOperation() },
+                                            shape = CircleShape,
+                                            color = if (state.operationPaused) colors.warning.copy(alpha = 0.16f) else colors.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (state.operationPaused) colors.warning else colors.border
+                                            )
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (state.operationPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                                    contentDescription = if (state.operationPaused) "Tiếp tục nén" else "Tạm dừng nén",
+                                                    tint = if (state.operationPaused) colors.warning else colors.text,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Surface(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .clickable { viewModel.cancelOperation() },
+                                            shape = CircleShape,
+                                            color = colors.danger.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f))
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Hủy nén",
+                                                    tint = colors.danger,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 LinearProgressIndicator(
                                     progress = { progress.coerceIn(0f, 1f) },
@@ -567,7 +613,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                         .fillMaxWidth()
                                         .height(5.dp)
                                         .clip(CircleShape),
-                                    color = colors.accent,
+                                    color = if (state.operationPaused) colors.warning else colors.accent,
                                     trackColor = colors.surface3
                                 )
                             }
