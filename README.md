@@ -26,10 +26,14 @@
 
  - 04/12/2026 cập nhật tính năng giải nén tệp iso 
  - 06/12/2026 cập nhật tính năng huỷ bỏ tác vụ nén 
- ## Tải Về 
+ ## Tải Về Các Phiên Bản
+
+  - Bản cập nhật mới nhất ổn định 
+https://t.me/vmnstudios/28
+
   - Bản ổn định tele link https://t.me/vmnstudios/27
 
-  - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác
+  - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác , bản dew beta
   - https://github.com/vuminhngocpt/Quan-ly-tep/actions
   - tệp apk mình sẽ cập nhật link sau bạn có thể tải trực tiếp từ Github bản mới nhất (lưu ý hãy xóa bản cũ vì mình sẽ không fix lỗi để cập nhật trực tiếp từ phiên bản cũ nếu còn bản cũ trên máy sẽ báo lỗi ngay khi cài)
  ## Hãy Hỗ Trợ Tôi Hoàn Thiện Dự Án Này 
