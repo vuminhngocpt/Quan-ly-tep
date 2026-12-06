@@ -45,7 +45,8 @@ https://t.me/vmnstudios/28
  ## Bản Quyền Và Giấy Phép
  - Phát hành theo giấy phép Apache License 2.0
  - ​net.lingala.zip4j:zip4j (xử lý nén/giải nén ZIP, mật khẩu AES): Phát hành theo giấy phép Apache License 2.0
- - Đọc/giải nén định dạng (.zip, .apk, .7z, .tar, .iso, .azw3): Giấy Phép ISO-9660
+ - org.apache.commons:commons-compress (xử lý 7z, tar, gzip): Phát hành theo giấy phép Apache License 2.0
+ - 
  - giấy phép LGPL v2.1
  - Mã Nguồn Của Tôi Bạn Lấy Nó Vui Lòng Ghi Công Tác Giả Phải Tuân Thủ Điều Khoản Và Ghi Rõ Ràng Nguồn Nếu Không Bạn Không Thể Sử Dụng Hợp Pháp Kho Thư Viện Mã Nguồn Này
  
