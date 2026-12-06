@@ -46,7 +46,8 @@ https://t.me/vmnstudios/28
  - Phát hành theo giấy phép Apache License 2.0
  - ​net.lingala.zip4j:zip4j (xử lý nén/giải nén ZIP, mật khẩu AES): Phát hành theo giấy phép Apache License 2.0
  - org.apache.commons:commons-compress (xử lý 7z, tar, gzip): Phát hành theo giấy phép Apache License 2.0
- - 
+ - AndroidX / Jetpack Compose / Kotlin Coroutines / Java Standard APIs (StatFs, FileProvider, RandomAccessFile, GZIPInputStream...): Phát hành theo giấy phép Apache License 2.0 của Google/JetBrains
+ -
  - giấy phép LGPL v2.1
  - Mã Nguồn Của Tôi Bạn Lấy Nó Vui Lòng Ghi Công Tác Giả Phải Tuân Thủ Điều Khoản Và Ghi Rõ Ràng Nguồn Nếu Không Bạn Không Thể Sử Dụng Hợp Pháp Kho Thư Viện Mã Nguồn Này
  
