@@ -70,8 +70,10 @@ import com.vuminhngoc.quanlytep.data.SeedDataRepository
 import com.vuminhngoc.quanlytep.data.SmbRemoteSession
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
+import com.vuminhngoc.quanlytep.viewmodel.ArchiveTaskKind
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerUiState
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -148,11 +150,18 @@ fun FileManagerDialogsHost(
                             currentPath = currentPath,
                             intoSubfolder = true,
                             selectedNames = null,
+                            isCancelled = { viewModel.isArchiveTaskCancelled() },
+                            onStart = {
+                                viewModel.beginArchiveTask(
+                                    kind = ArchiveTaskKind.EXTRACT,
+                                    name = target.name
+                                )
+                            },
                             onProgress = { ratio, label ->
                                 viewModel.updateOperationProgress(ratio, label)
                             },
                             onFinish = { message, refresh ->
-                                viewModel.clearOperationProgress()
+                                viewModel.endArchiveTask()
                                 if (refresh) {
                                     viewModel.refreshRealStorageMetadata(state.source)
                                 }
@@ -265,6 +274,7 @@ fun FileManagerDialogsHost(
             requiresPassword = state.archiveRequiresPassword,
             password = state.archivePassword,
             errorMessage = state.archiveErrorMessage,
+            isCancelled = { viewModel.isArchiveTaskCancelled() },
             onPasswordChange = { viewModel.updateArchivePassword(it) },
             onExtract = { entries, intoSub, extractAll, pwd ->
                 viewModel.extractArchive(
@@ -275,11 +285,14 @@ fun FileManagerDialogsHost(
                     passwordInput = pwd
                 )
             },
+            onBeginTask = { kind, labelName ->
+                viewModel.beginArchiveTask(kind = kind, name = labelName)
+            },
             onOperationProgress = { ratio, label ->
                 viewModel.updateOperationProgress(ratio, label)
             },
-            onClearOperationProgress = {
-                viewModel.clearOperationProgress()
+            onEndTask = {
+                viewModel.endArchiveTask()
             },
             onRefreshStorage = {
                 viewModel.refreshRealStorageMetadata(state.source)
@@ -475,23 +488,30 @@ private suspend fun extractApkWithProgressSync(
     baseOutDir: File,
     intoSubfolder: Boolean,
     selectedNames: Set<String>?,
+    isCancelled: () -> Boolean,
     onProgress: suspend (Float, String) -> Unit
 ): Result<Pair<File, Int>> {
-    return runCatching {
-        val stem = archive.name
-            .substringBeforeLast('.')
-            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-            .ifBlank { "app_apk" }
-        val destination = if (intoSubfolder) {
-            File(baseOutDir, "${stem}_extracted")
-        } else {
-            baseOutDir
-        }
+    val stem = archive.name
+        .substringBeforeLast('.')
+        .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        .ifBlank { "app_apk" }
+    val destination = if (intoSubfolder) {
+        File(baseOutDir, "${stem}_extracted")
+    } else {
+        baseOutDir
+    }
+    val createdSubfolder = intoSubfolder && !destination.exists()
+    val createdFiles = mutableListOf<File>()
+
+    return try {
         destination.mkdirs()
         val canonicalDest = destination.canonicalFile
         val shortName = archive.name.take(22)
         val statusPrefix = "Giải nén $shortName"
 
+        if (isCancelled()) {
+            throw CancellationException("Đã hủy giải nén tệp APK.")
+        }
         onProgress(0f, "$statusPrefix • 0%")
 
         val totalEntries = openArchiveInputStream(context, archive, currentPath)?.use { countStream ->
@@ -509,6 +529,10 @@ private suspend fun extractApkWithProgressSync(
             ZipInputStream(BufferedInputStream(raw, 65536)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    if (isCancelled()) {
+                        zis.closeEntry()
+                        throw CancellationException("Đã hủy giải nén tệp APK.")
+                    }
                     val shouldExtract = selectedNames == null || entry.name in selectedNames
                     if (shouldExtract) {
                         val target = File(canonicalDest, entry.name).canonicalFile
@@ -517,8 +541,14 @@ private suspend fun extractApkWithProgressSync(
                                 target.mkdirs()
                             } else {
                                 target.parentFile?.mkdirs()
+                                if (!target.exists()) {
+                                    createdFiles.add(target)
+                                }
                                 BufferedOutputStream(target.outputStream(), 65536).use { out ->
                                     while (true) {
+                                        if (isCancelled()) {
+                                            throw CancellationException("Đã hủy giải nén tệp APK.")
+                                        }
                                         val n = zis.read(buf)
                                         if (n <= 0) break
                                         out.write(buf, 0, n)
@@ -541,8 +571,22 @@ private suspend fun extractApkWithProgressSync(
             }
         }
 
+        if (isCancelled()) {
+            throw CancellationException("Đã hủy giải nén tệp APK.")
+        }
         onProgress(1f, "$statusPrefix • 100%")
-        destination to extractedCount
+        Result.success(destination to extractedCount)
+    } catch (e: CancellationException) {
+        if (createdSubfolder) {
+            runCatching { destination.deleteRecursively() }
+        } else {
+            createdFiles.forEach { partial ->
+                runCatching { if (partial.exists()) partial.delete() }
+            }
+        }
+        Result.failure(e)
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }
 
@@ -552,10 +596,13 @@ private suspend fun runApkExtractionWithProgress(
     currentPath: String,
     intoSubfolder: Boolean,
     selectedNames: Set<String>?,
+    isCancelled: () -> Boolean,
+    onStart: () -> Unit,
     onProgress: (Float, String) -> Unit,
     onFinish: (String, Boolean) -> Unit
 ) {
     val shortName = archive.name.take(22)
+    onStart()
     onProgress(0f, "Giải nén $shortName • 0%")
 
     val baseDir = withContext(Dispatchers.IO) {
@@ -569,6 +616,7 @@ private suspend fun runApkExtractionWithProgress(
             baseOutDir = baseDir,
             intoSubfolder = intoSubfolder,
             selectedNames = selectedNames,
+            isCancelled = isCancelled,
             onProgress = { ratio, label ->
                 withContext(Dispatchers.Main) {
                     onProgress(ratio, label)
@@ -582,7 +630,11 @@ private suspend fun runApkExtractionWithProgress(
             onFinish("Đã giải nén $count mục vào thư mục ${outFolder.name} (100%)", true)
         },
         onFailure = { err ->
-            onFinish(err.localizedMessage ?: "Giải nén tệp APK thất bại.", false)
+            if (err is CancellationException) {
+                onFinish("Đã hủy giải nén ${archive.name} và dọn dẹp dữ liệu dở.", true)
+            } else {
+                onFinish(err.localizedMessage ?: "Giải nén tệp APK thất bại.", false)
+            }
         }
     )
 }
@@ -2490,10 +2542,12 @@ private fun ArchiveViewerDialog(
     requiresPassword: Boolean,
     password: String,
     errorMessage: String?,
+    isCancelled: () -> Boolean,
     onPasswordChange: (String) -> Unit,
     onExtract: (List<ArchiveEntryItem>, Boolean, Boolean, String) -> Unit,
+    onBeginTask: (ArchiveTaskKind, String) -> Unit,
     onOperationProgress: (Float, String) -> Unit,
-    onClearOperationProgress: () -> Unit,
+    onEndTask: () -> Unit,
     onRefreshStorage: () -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2574,6 +2628,10 @@ private fun ArchiveViewerDialog(
                     currentPath = currentPath,
                     intoSubfolder = intoSubfolder,
                     selectedNames = if (extractAll) null else selectedNames,
+                    isCancelled = isCancelled,
+                    onStart = {
+                        onBeginTask(ArchiveTaskKind.EXTRACT, archive.name)
+                    },
                     onProgress = { ratio, label ->
                         apkExtractProgress = ratio
                         apkExtractLabel = label
@@ -2583,13 +2641,15 @@ private fun ArchiveViewerDialog(
                         extractingApk = false
                         apkExtractProgress = null
                         apkExtractLabel = null
-                        onClearOperationProgress()
-                        if (ok) {
+                        onEndTask()
+                        if (ok && !isCancelled()) {
                             onRefreshStorage()
                             onToast(message)
                             onExtract(chosenEntries, intoSubfolder, extractAll, password)
                         } else {
-                            localLoadError = message
+                            if (!ok) {
+                                localLoadError = message
+                            }
                             onToast(message)
                         }
                     }
