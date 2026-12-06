@@ -44,7 +44,8 @@ https://t.me/vmnstudios/28
 
  ## Bản Quyền Và Giấy Phép
  - Phát hành theo giấy phép Apache License 2.0
- - Đọc/giải nén định dạng (.zip, .apk, .7z, .tar, .iso, .azw3): Việc hỗ trợ đọc hoặc trích xuất các định dạng tệp phổ biến và chuẩn công nghiệp (ISO-9660)
+ - Đọc/giải nén định dạng (.zip, .apk, .7z, .tar, .iso, .azw3): Giấy Phép ISO-9660
+ - giấy phép LGPL v2.1
  - Mã Nguồn Của Tôi Bạn Lấy Nó Vui Lòng Ghi Công Tác Giả Phải Tuân Thủ Điều Khoản Và Ghi Rõ Ràng Nguồn Nếu Không Bạn Không Thể Sử Dụng Hợp Pháp Kho Thư Viện Mã Nguồn Này
  
  VMNStudios95 | VMNIT | Vũ Minh Ngọc ©️ 2026 
