@@ -154,7 +154,7 @@ fun FileManagerDialogsHost(
                             onStart = {
                                 viewModel.beginArchiveTask(
                                     kind = ArchiveTaskKind.EXTRACT,
-                                    name = target.name
+                                    displayName = target.name
                                 )
                             },
                             onProgress = { ratio, label ->
@@ -286,7 +286,7 @@ fun FileManagerDialogsHost(
                 )
             },
             onBeginTask = { kind, labelName ->
-                viewModel.beginArchiveTask(kind = kind, name = labelName)
+                viewModel.beginArchiveTask(kind = kind, displayName = labelName)
             },
             onOperationProgress = { ratio, label ->
                 viewModel.updateOperationProgress(ratio, label)
