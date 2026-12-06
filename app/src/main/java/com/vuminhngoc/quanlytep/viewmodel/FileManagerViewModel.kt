@@ -458,7 +458,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         activeArchiveCreatedSubdir = createdSubdir
         activeArchiveOutputFile = outputFile
         activeArchiveTempDir = tempDir
-        mainHandler.post {
+        val applyStart = {
             if (isArchiveTaskRunning && archiveTaskGeneration == gen && !archiveCancelFlag.get()) {
                 uiState = uiState.copy(
                     activeArchiveTaskKind = kind,
@@ -466,6 +466,11 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     showCancelArchiveDialog = false
                 )
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyStart()
+        } else {
+            mainHandler.post(applyStart)
         }
     }
 
@@ -476,6 +481,20 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         isArchiveTaskRunning = false
         archiveTaskGeneration++
         finishArchiveTaskState()
+        val applyEnd = {
+            uiState = uiState.copy(
+                operationProgress = null,
+                operationLabel = null,
+                activeArchiveTaskKind = null,
+                activeArchiveTaskName = null,
+                showCancelArchiveDialog = false
+            )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyEnd()
+        } else {
+            mainHandler.post(applyEnd)
+        }
     }
 
     private fun checkArchiveCancelled() {
@@ -764,10 +783,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val clamped = fraction.coerceIn(0f, 1f)
         val shortLabel = fitDisplayText(label, 38)
         val applyUpdate = {
-            uiState = uiState.copy(
-                operationProgress = clamped,
-                operationLabel = shortLabel
-            )
+            if (isArchiveTaskRunning && !archiveCancelFlag.get()) {
+                uiState = uiState.copy(
+                    operationProgress = clamped,
+                    operationLabel = shortLabel
+                )
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             applyUpdate()
@@ -777,22 +798,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     fun clearOperationProgress() {
-        isArchiveTaskRunning = false
-        archiveTaskGeneration++
-        val applyClear = {
-            uiState = uiState.copy(
-                operationProgress = null,
-                operationLabel = null,
-                activeArchiveTaskKind = null,
-                activeArchiveTaskName = null,
-                showCancelArchiveDialog = false
-            )
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            applyClear()
-        } else {
-            mainHandler.post(applyClear)
-        }
+        endArchiveTask()
     }
 
     private fun postProgress(fraction: Float, prefix: String) {
@@ -3591,7 +3597,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         false
                     }
                 } finally {
-                    // Ngừng mọi callback tiến trình ngay khi luồng kết thúc
                     isArchiveTaskRunning = false
                     archiveTaskGeneration++
                     if (wasCancelled) {
