@@ -25,7 +25,7 @@
  - 03/12/2026 cập nhật tính năng gửi tệp tin , cập nhật giao diện cho gọn và loại bỏ các mục không cần thiết
 
  - 04/12/2026 cập nhật tính năng giải nén tệp iso 
-   
+ - 06/12/2026 cập nhật tính năng huỷ bỏ tác vụ nén 
  ## Tải Về 
   - Bản ổn định tele link https://t.me/vmnstudios/27
 
