@@ -434,6 +434,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     @Volatile
     private var isArchiveTaskRunning = false
     @Volatile
+    private var archiveTaskGeneration = 0L
+    @Volatile
     private var activeArchiveThread: Thread? = null
     @Volatile
     private var activeArchiveCreatedSubdir: File? = null
@@ -451,12 +453,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     ) {
         archiveCancelFlag.set(false)
         isArchiveTaskRunning = true
+        val gen = ++archiveTaskGeneration
         activeArchiveThread = Thread.currentThread()
         activeArchiveCreatedSubdir = createdSubdir
         activeArchiveOutputFile = outputFile
         activeArchiveTempDir = tempDir
         mainHandler.post {
-            if (isArchiveTaskRunning && !archiveCancelFlag.get()) {
+            if (isArchiveTaskRunning && archiveTaskGeneration == gen && !archiveCancelFlag.get()) {
                 uiState = uiState.copy(
                     activeArchiveTaskKind = kind,
                     activeArchiveTaskName = fitDisplayText(displayName, 32),
@@ -471,6 +474,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     internal fun endArchiveTask() {
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         finishArchiveTaskState()
     }
 
@@ -525,6 +529,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val taskLabel = if (kind == ArchiveTaskKind.EXTRACT) "giải nén" else "nén"
         archiveCancelFlag.set(true)
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         runCatching { activeArchiveThread?.interrupt() }
 
         uiState = uiState.copy(
@@ -737,6 +742,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     fun releasePlayer() {
         archiveCancelFlag.set(true)
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         runCatching { activeArchiveThread?.interrupt() }
         closeActiveRemoteSession()
         mainHandler.removeCallbacksAndMessages(null)
@@ -772,6 +778,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     fun clearOperationProgress() {
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         val applyClear = {
             uiState = uiState.copy(
                 operationProgress = null,
@@ -789,31 +796,19 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     }
 
     private fun postProgress(fraction: Float, prefix: String) {
+        val gen = archiveTaskGeneration
         if (!isArchiveTaskRunning || isArchiveTaskCancelled()) return
-        val clamped = fraction.coerceIn(0f, 1f)
-        val percent = (clamped * 100f).toInt()
+        val clamped = fraction.coerceIn(0f, 0.99f)
+        val percent = (clamped * 100f).toInt().coerceIn(0, 99)
         val shortPrefix = fitDisplayText(prefix, 28)
         mainHandler.post {
-            if (isArchiveTaskRunning && !archiveCancelFlag.get()) {
+            if (isArchiveTaskRunning && archiveTaskGeneration == gen && !archiveCancelFlag.get()) {
                 uiState = uiState.copy(
                     operationProgress = clamped,
                     operationLabel = "$shortPrefix • $percent%",
                     toastMessage = "$shortPrefix ($percent%)"
                 )
             }
-        }
-    }
-
-    private fun clearProgress() {
-        isArchiveTaskRunning = false
-        mainHandler.post {
-            uiState = uiState.copy(
-                operationProgress = null,
-                operationLabel = null,
-                activeArchiveTaskKind = null,
-                activeArchiveTaskName = null,
-                showCancelArchiveDialog = false
-            )
         }
     }
 
@@ -1612,7 +1607,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val buf = ByteArray(65536)
 
         matchingHeaders.forEachIndexed { idx, header ->
-            if (isArchiveTaskCancelled()) {
+            if (!isArchiveTaskRunning || isArchiveTaskCancelled()) {
                 return ZipExtractOutcome(
                     extractedCount = extractedCount,
                     skippedErrorCount = skippedErrorCount,
@@ -1639,14 +1634,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             zf.getInputStream(header).use { input ->
                                 BufferedOutputStream(FileOutputStream(outFile), 65536).use { bos ->
                                     while (true) {
-                                        if (isArchiveTaskCancelled()) {
+                                        if (!isArchiveTaskRunning || isArchiveTaskCancelled()) {
                                             throw ArchiveTaskCancelledException()
                                         }
                                         val n = input.read(buf)
                                         if (n <= 0) break
                                         bos.write(buf, 0, n)
                                         doneBytes += n
-                                        if (totalBytes > 0L) {
+                                        if (totalBytes > 0L && isArchiveTaskRunning) {
                                             val pct = ((doneBytes.toFloat() / totalBytes.toFloat()) * 100f)
                                                 .toInt()
                                                 .coerceIn(0, 99)
@@ -1668,7 +1663,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 cancelled = true
                             )
                         } catch (ze: ZipException) {
-                            if (isArchiveTaskCancelled()) {
+                            if (!isArchiveTaskRunning || isArchiveTaskCancelled()) {
                                 runCatching { if (outFile.exists()) outFile.delete() }
                                 return ZipExtractOutcome(
                                     extractedCount = extractedCount,
@@ -1697,7 +1692,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                             skippedErrorCount++
                             lastErrorMsg = "Tệp nén bị cắt cụt dữ liệu ở một số mục."
                         } catch (ioe: IOException) {
-                            if (isArchiveTaskCancelled()) {
+                            if (!isArchiveTaskRunning || isArchiveTaskCancelled()) {
                                 runCatching { if (outFile.exists()) outFile.delete() }
                                 return ZipExtractOutcome(
                                     extractedCount = extractedCount,
@@ -1723,7 +1718,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                                 fitDisplayText("Lỗi đọc/ghi mục ${outFile.name}: ${ioe.message ?: "lỗi I/O"}", 64)
                             }
                         } catch (e: Exception) {
-                            if (isArchiveTaskCancelled()) {
+                            if (!isArchiveTaskRunning || isArchiveTaskCancelled()) {
                                 runCatching { if (outFile.exists()) outFile.delete() }
                                 return ZipExtractOutcome(
                                     extractedCount = extractedCount,
@@ -1746,7 +1741,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 }
             }
 
-            if (totalBytes <= 0L) {
+            if (totalBytes <= 0L && isArchiveTaskRunning) {
                 val pct = (((idx + 1).toFloat() / totalToExtract.toFloat()) * 100f)
                     .toInt()
                     .coerceIn(0, 99)
@@ -1762,7 +1757,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             skippedErrorCount = skippedErrorCount,
             lastErrorMessage = lastErrorMsg,
             wrongPassword = false,
-            cancelled = isArchiveTaskCancelled()
+            cancelled = !isArchiveTaskRunning || isArchiveTaskCancelled()
         )
     }
 
@@ -2777,6 +2772,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 }
 
                 isArchiveTaskRunning = false
+                archiveTaskGeneration++
                 val destLabel = fitDisplayText(destDir.name.ifBlank { "thư mục" }, 20)
                 val msg = when {
                     successCount > 0 && failCount == 0 && isMove ->
@@ -3450,6 +3446,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             val targetSource = uiState.source
             archiveCancelFlag.set(false)
             isArchiveTaskRunning = true
+            archiveTaskGeneration++
             activeArchiveCreatedSubdir = if (intoSubfolder) baseDir else null
             activeArchiveOutputFile = null
             activeArchiveTempDir = null
@@ -3594,10 +3591,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         false
                     }
                 } finally {
+                    // Ngừng mọi callback tiến trình ngay khi luồng kết thúc
+                    isArchiveTaskRunning = false
+                    archiveTaskGeneration++
                     if (wasCancelled) {
                         cleanupPartialArchiveArtifacts()
                     }
-                    endArchiveTask()
+                    finishArchiveTaskState()
                 }
 
                 if (wasCancelled) {
@@ -3695,6 +3695,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
         val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, currentList)
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         uiState = uiState.copy(
             trees = nextTrees,
             archiveModalTarget = null,
@@ -3944,6 +3945,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             archiveCancelFlag.set(false)
             isArchiveTaskRunning = true
+            archiveTaskGeneration++
             activeArchiveCreatedSubdir = null
             activeArchiveOutputFile = outFile
             activeArchiveTempDir = null
@@ -4021,10 +4023,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     }
                     false
                 } finally {
+                    isArchiveTaskRunning = false
+                    archiveTaskGeneration++
                     if (wasCancelled || !outFile.exists() || outFile.length() == 0L) {
                         runCatching { if (outFile.exists()) outFile.delete() }
                     }
-                    endArchiveTask()
+                    finishArchiveTaskState()
                 }
 
                 if (wasCancelled) {
@@ -4083,6 +4087,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             archiveCancelFlag.set(false)
             isArchiveTaskRunning = true
+            archiveTaskGeneration++
             activeArchiveCreatedSubdir = null
             activeArchiveOutputFile = outArchiveLocal
             activeArchiveTempDir = cacheRoot
@@ -4288,8 +4293,10 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     }
                     false
                 } finally {
+                    isArchiveTaskRunning = false
+                    archiveTaskGeneration++
                     runCatching { cacheRoot.deleteRecursively() }
-                    endArchiveTask()
+                    finishArchiveTaskState()
                 }
 
                 if (wasCancelled) {
@@ -4342,6 +4349,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         cur.add(0, archiveNode)
         val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, cur)
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         uiState = uiState.copy(
             trees = nextTrees,
             showCompressModal = false,
@@ -4599,6 +4607,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     fun restoreDemoData() {
         archiveCancelFlag.set(true)
         isArchiveTaskRunning = false
+        archiveTaskGeneration++
         runCatching { activeArchiveThread?.interrupt() }
         finishArchiveTaskState()
         closeActiveRemoteSession()
