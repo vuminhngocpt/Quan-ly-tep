@@ -3840,7 +3840,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
                     while (monitor.state == ProgressMonitor.State.BUSY) {
                         if (isArchiveTaskCancelled()) {
-                            runCatching { monitor.cancelAllTasks() }
+                            runCatching { monitor.isCancelAllTasks = true }
                             throw ArchiveTaskCancelledException()
                         }
                         val innerPct = (monitor.percentDone.coerceIn(0, 100)) / 100f
@@ -3848,7 +3848,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         try {
                             Thread.sleep(120L)
                         } catch (_: InterruptedException) {
-                            runCatching { monitor.cancelAllTasks() }
+                            runCatching { monitor.isCancelAllTasks = true }
                             throw ArchiveTaskCancelledException()
                         }
                     }
@@ -3871,7 +3871,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     reportInner(doneRatio)
                 }
             } catch (e: Exception) {
-                runCatching { monitor.cancelAllTasks() }
+                runCatching { monitor.isCancelAllTasks = true }
                 throw e
             }
         }
