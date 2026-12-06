@@ -160,6 +160,9 @@ fun FileManagerDialogsHost(
                             onProgress = { ratio, label ->
                                 viewModel.updateOperationProgress(ratio, label)
                             },
+                            onEndTask = {
+                                viewModel.endArchiveTask()
+                            },
                             onFinish = { message, refresh ->
                                 viewModel.endArchiveTask()
                                 if (refresh) {
@@ -599,44 +602,54 @@ private suspend fun runApkExtractionWithProgress(
     isCancelled: () -> Boolean,
     onStart: () -> Unit,
     onProgress: (Float, String) -> Unit,
+    onEndTask: () -> Unit,
     onFinish: (String, Boolean) -> Unit
 ) {
     val shortName = archive.name.take(22)
     onStart()
     onProgress(0f, "Giải nén $shortName • 0%")
 
-    val baseDir = withContext(Dispatchers.IO) {
-        resolveApkOutputBaseDir(context, archive, currentPath)
-    }
-    val result = withContext(Dispatchers.IO) {
-        extractApkWithProgressSync(
-            context = context,
-            archive = archive,
-            currentPath = currentPath,
-            baseOutDir = baseDir,
-            intoSubfolder = intoSubfolder,
-            selectedNames = selectedNames,
-            isCancelled = isCancelled,
-            onProgress = { ratio, label ->
-                withContext(Dispatchers.Main) {
-                    onProgress(ratio, label)
-                }
-            }
-        )
-    }
-
-    result.fold(
-        onSuccess = { (outFolder, count) ->
-            onFinish("Đã giải nén $count mục vào thư mục ${outFolder.name} (100%)", true)
-        },
-        onFailure = { err ->
-            if (err is CancellationException) {
-                onFinish("Đã hủy giải nén ${archive.name} và dọn dẹp dữ liệu dở.", true)
-            } else {
-                onFinish(err.localizedMessage ?: "Giải nén tệp APK thất bại.", false)
-            }
+    try {
+        val baseDir = withContext(Dispatchers.IO) {
+            resolveApkOutputBaseDir(context, archive, currentPath)
         }
-    )
+        val result = withContext(Dispatchers.IO) {
+            extractApkWithProgressSync(
+                context = context,
+                archive = archive,
+                currentPath = currentPath,
+                baseOutDir = baseDir,
+                intoSubfolder = intoSubfolder,
+                selectedNames = selectedNames,
+                isCancelled = isCancelled,
+                onProgress = { ratio, label ->
+                    withContext(Dispatchers.Main) {
+                        onProgress(ratio, label)
+                    }
+                }
+            )
+        }
+
+        withContext(Dispatchers.Main) {
+            onEndTask()
+            result.fold(
+                onSuccess = { (outFolder, count) ->
+                    onFinish("Đã giải nén $count mục vào thư mục ${outFolder.name} (100%)", true)
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) {
+                        onFinish("Đã hủy giải nén ${archive.name} và dọn dẹp dữ liệu dở.", true)
+                    } else {
+                        onFinish(err.localizedMessage ?: "Giải nén tệp APK thất bại.", false)
+                    }
+                }
+            )
+        }
+    } finally {
+        withContext(Dispatchers.Main) {
+            onEndTask()
+        }
+    }
 }
 
 private fun guessMimeTypeFromName(fileName: String, kind: ItemKind? = null): String {
@@ -2637,6 +2650,12 @@ private fun ArchiveViewerDialog(
                         apkExtractLabel = label
                         onOperationProgress(ratio, label)
                     },
+                    onEndTask = {
+                        extractingApk = false
+                        apkExtractProgress = null
+                        apkExtractLabel = null
+                        onEndTask()
+                    },
                     onFinish = { message, ok ->
                         extractingApk = false
                         apkExtractProgress = null
@@ -2645,7 +2664,7 @@ private fun ArchiveViewerDialog(
                         if (ok && !isCancelled()) {
                             onRefreshStorage()
                             onToast(message)
-                            onExtract(chosenEntries, intoSubfolder, extractAll, password)
+                            onDismiss()
                         } else {
                             if (!ok) {
                                 localLoadError = message
