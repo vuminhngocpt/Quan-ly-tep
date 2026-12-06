@@ -43,7 +43,7 @@ https://t.me/vmnstudios/28
  - cho tôi xin cốc cafe để có động lực làm , cảm ơn bạn trước nhóa [![IMG-5487.jpg](https://i.postimg.cc/ZRSVmVM8/IMG-5487.jpg)](https://postimg.cc/Z9wrFFZn)
 
  ## Bản Quyền Và Giấy Phép
- - Phần Mền Được Phát Hành Thông Qua Giấy Phép Được Quyền Truy Cập Mã Nguồn Mở Được Phép Cho LTV
+ - Phát hành theo giấy phép Apache License 2.0
  - Mã Nguồn Của Tôi 100% Bạn Lấy Nó Vui Lòng Ghi Công Tác Giả Phải Tuân Thủ Điều Khoản Git
  - Nếu Bạn Có Lo Ngại Hoặc Khiếu Nại Đến Tôi Xin Liên Hệ Qua Email
  
