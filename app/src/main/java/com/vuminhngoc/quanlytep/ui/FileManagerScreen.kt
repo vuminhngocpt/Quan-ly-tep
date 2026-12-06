@@ -47,6 +47,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.components.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
+import com.vuminhngoc.quanlytep.viewmodel.ArchiveTaskKind
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.delay
 
@@ -553,6 +554,27 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (state.canCancelActiveArchiveTask) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable { viewModel.requestCancelArchiveTask() },
+                                            shape = CircleShape,
+                                            color = colors.danger.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f))
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Hủy tác vụ",
+                                                    tint = colors.danger,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "${(progress.coerceIn(0f, 1f) * 100f).toInt()}%",
@@ -738,6 +760,60 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                 Spacer(modifier = Modifier.size(40.dp))
             }
         }
+    }
+
+    if (state.showCancelArchiveDialog && state.activeArchiveTaskKind != null) {
+        val isExtract = state.activeArchiveTaskKind == ArchiveTaskKind.EXTRACT
+        val actionWord = if (isExtract) "giải nén" else "nén"
+        val targetLabel = state.activeArchiveTaskName?.takeIf { it.isNotBlank() } ?: "tệp lưu trữ"
+        val cleanupHint = if (isExtract) {
+            "Thư mục hoặc tệp đang giải nén dở sẽ bị dừng và xóa bỏ."
+        } else {
+            "Tệp nén đang tạo dở sẽ bị dừng và xóa bỏ."
+        }
+
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissCancelArchiveDialog() },
+            containerColor = colors.surface,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.danger
+                )
+            },
+            title = {
+                Text(
+                    text = "Hủy tác vụ $actionWord?",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text
+                )
+            },
+            text = {
+                Text(
+                    text = "Bạn đang thực hiện $actionWord \"$targetLabel\". Nếu hủy ngay bây giờ, tác vụ sẽ dừng và $cleanupHint",
+                    fontSize = 13.5.sp,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmCancelArchiveTask() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Hủy tác vụ", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { viewModel.dismissCancelArchiveDialog() }) {
+                    Text("Tiếp tục", color = colors.text)
+                }
+            }
+        )
     }
 
     FileManagerDialogsHost(state = state, viewModel = viewModel)
