@@ -440,7 +440,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     @Volatile
     private var activeArchiveTempDir: File? = null
 
-    private fun beginArchiveTask(
+    internal fun beginArchiveTask(
         kind: ArchiveTaskKind,
         displayName: String,
         createdSubdir: File? = null,
@@ -461,8 +461,12 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
     }
 
-    private fun isArchiveTaskCancelled(): Boolean =
+    internal fun isArchiveTaskCancelled(): Boolean =
         archiveCancelFlag.get() || Thread.currentThread().isInterrupted
+
+    internal fun endArchiveTask() {
+        finishArchiveTaskState()
+    }
 
     private fun checkArchiveCancelled() {
         if (isArchiveTaskCancelled()) {
@@ -3580,7 +3584,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (wasCancelled) {
                         cleanupPartialArchiveArtifacts()
                     }
-                    finishArchiveTaskState()
+                    endArchiveTask()
                 }
 
                 if (wasCancelled) {
@@ -4006,7 +4010,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (wasCancelled || !outFile.exists() || outFile.length() == 0L) {
                         runCatching { if (outFile.exists()) outFile.delete() }
                     }
-                    finishArchiveTaskState()
+                    endArchiveTask()
                 }
 
                 if (wasCancelled) {
@@ -4270,7 +4274,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     false
                 } finally {
                     runCatching { cacheRoot.deleteRecursively() }
-                    finishArchiveTaskState()
+                    endArchiveTask()
                 }
 
                 if (wasCancelled) {
