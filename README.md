@@ -28,10 +28,10 @@
  - 06/12/2026 cập nhật tính năng huỷ bỏ tác vụ nén 
  ## Tải Về Các Phiên Bản
 
-  - Bản cập nhật mới nhất ổn định 
+  - Bản cập nhật mới nhất ổn định 02
 https://t.me/vmnstudios/28
 
-  - Bản ổn định tele link https://t.me/vmnstudios/27
+  - Bản ổn định 01 https://t.me/vmnstudios/27
 
   - link tải gốc github chọn vào tích xanh và kéo đến phần cuối của trang github sẽ có mục tải về , tải về giải nén và cài như những ứng dụng khác , bản dew beta
   - https://github.com/vuminhngocpt/Quan-ly-tep/actions
