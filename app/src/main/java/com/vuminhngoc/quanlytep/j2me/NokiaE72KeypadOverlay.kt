@@ -31,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class NokiaE72Key(
     val primaryLabel: String,
@@ -116,13 +118,13 @@ fun NokiaE72KeypadOverlay(
 
     val secondaryMode = symActive || fnActive
 
-    val handleKeyDown: (NokiaE72Key) -> Unit = { key ->
+    val handleKeyDown: (NokiaE72Key, Boolean) -> Unit = { key, latchedSecondary ->
         when (key) {
             NokiaE72Key.SYM -> symActive = !symActive
             NokiaE72Key.FN -> fnActive = !fnActive
             NokiaE72Key.SHIFT -> shiftActive = !shiftActive
             else -> {
-                onKeyPress(key, secondaryMode)
+                onKeyPress(key, latchedSecondary)
                 if (symActive) symActive = false
                 if (fnActive) fnActive = false
                 if (shiftActive) shiftActive = false
@@ -130,9 +132,9 @@ fun NokiaE72KeypadOverlay(
         }
     }
 
-    val handleKeyUp: (NokiaE72Key) -> Unit = { key ->
+    val handleKeyUp: (NokiaE72Key, Boolean) -> Unit = { key, latchedSecondary ->
         if (key !in setOf(NokiaE72Key.SYM, NokiaE72Key.FN, NokiaE72Key.SHIFT)) {
-            onKeyRelease(key, secondaryMode)
+            onKeyRelease(key, latchedSecondary)
         }
     }
 
@@ -202,55 +204,66 @@ fun NokiaE72KeypadOverlay(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(92.dp)
+                    .size(96.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF1F242D))
                     .border(1.5.dp, Color(0xFF475569), CircleShape)
                     .padding(4.dp),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
                 E72KeyButton(
                     key = NokiaE72Key.DPAD_UP,
                     secondaryMode = false,
                     accentColor = Color.Transparent,
+                    repeatable = true,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.align(Alignment.TopCenter).size(30.dp)
+                    modifier = Modifier.size(34.dp, 26.dp)
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    E72KeyButton(
+                        key = NokiaE72Key.DPAD_LEFT,
+                        secondaryMode = false,
+                        accentColor = Color.Transparent,
+                        repeatable = true,
+                        onDown = handleKeyDown,
+                        onUp = handleKeyUp,
+                        modifier = Modifier.size(26.dp, 30.dp)
+                    )
+                    E72KeyButton(
+                        key = NokiaE72Key.DPAD_SELECT,
+                        secondaryMode = false,
+                        accentColor = Color(0xFF2563EB),
+                        labelColor = Color.White,
+                        onDown = handleKeyDown,
+                        onUp = handleKeyUp,
+                        modifier = Modifier.size(30.dp, 30.dp)
+                    )
+                    E72KeyButton(
+                        key = NokiaE72Key.DPAD_RIGHT,
+                        secondaryMode = false,
+                        accentColor = Color.Transparent,
+                        repeatable = true,
+                        onDown = handleKeyDown,
+                        onUp = handleKeyUp,
+                        modifier = Modifier.size(26.dp, 30.dp)
+                    )
+                }
                 E72KeyButton(
                     key = NokiaE72Key.DPAD_DOWN,
                     secondaryMode = false,
                     accentColor = Color.Transparent,
+                    repeatable = true,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.align(Alignment.BottomCenter).size(30.dp)
-                )
-                E72KeyButton(
-                    key = NokiaE72Key.DPAD_LEFT,
-                    secondaryMode = false,
-                    accentColor = Color.Transparent,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
-                    modifier = Modifier.align(Alignment.CenterStart).size(30.dp)
-                )
-                E72KeyButton(
-                    key = NokiaE72Key.DPAD_RIGHT,
-                    secondaryMode = false,
-                    accentColor = Color.Transparent,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
-                    modifier = Modifier.align(Alignment.CenterEnd).size(30.dp)
-                )
-                E72KeyButton(
-                    key = NokiaE72Key.DPAD_SELECT,
-                    secondaryMode = false,
-                    accentColor = Color(0xFF2563EB),
-                    labelColor = Color.White,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
-                    modifier = Modifier.align(Alignment.Center).size(30.dp)
+                    modifier = Modifier.size(34.dp, 26.dp)
                 )
             }
 
@@ -264,6 +277,7 @@ fun NokiaE72KeypadOverlay(
                     key = NokiaE72Key.CLEAR,
                     secondaryMode = false,
                     accentColor = Color(0xFF282E3A),
+                    repeatable = true,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
                     modifier = Modifier.fillMaxWidth().height(34.dp)
@@ -371,6 +385,7 @@ fun NokiaE72KeypadOverlay(
             E72KeyButton(
                 key = NokiaE72Key.SPACE,
                 secondaryMode = false,
+                repeatable = true,
                 onDown = handleKeyDown,
                 onUp = handleKeyUp,
                 modifier = Modifier.weight(3.5f).height(36.dp)
@@ -396,14 +411,15 @@ private fun E72KeyButton(
     activeToggle: Boolean = false,
     accentColor: Color = Color(0xFF222731),
     labelColor: Color = Color(0xFFE5E7EB),
-    onDown: (NokiaE72Key) -> Unit,
-    onUp: (NokiaE72Key) -> Unit,
+    repeatable: Boolean = false,
+    onDown: (NokiaE72Key, Boolean) -> Unit,
+    onUp: (NokiaE72Key, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pressed by remember { mutableStateOf(false) }
 
     val baseLabel = if (upperCase && key.primaryLabel.length == 1 && key.primaryLabel.first().isLetter()) {
-        key.primaryLabel.uppercase()
+        key.primaryLabel.uppercase(Locale.ROOT)
     } else {
         key.primaryLabel
     }
@@ -423,16 +439,29 @@ private fun E72KeyButton(
                 color = if (pressed || activeToggle) Color(0xFF93C5FD) else Color(0xFF374151),
                 shape = RoundedCornerShape(7.dp)
             )
-            .pointerInput(key, secondaryMode) {
+            .pointerInput(key, secondaryMode, repeatable) {
                 detectTapGestures(
                     onPress = {
+                        val latchedSecondary = secondaryMode
                         pressed = true
-                        onDown(key)
+                        onDown(key, latchedSecondary)
+                        val repeatJob = if (repeatable) {
+                            launch {
+                                delay(360L)
+                                while (pressed) {
+                                    onDown(key, latchedSecondary)
+                                    delay(95L)
+                                }
+                            }
+                        } else {
+                            null
+                        }
                         try {
                             awaitRelease()
                         } finally {
+                            repeatJob?.cancel()
                             pressed = false
-                            onUp(key)
+                            onUp(key, latchedSecondary)
                         }
                     }
                 )
