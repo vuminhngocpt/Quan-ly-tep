@@ -17,10 +17,9 @@ object J2meDexLoader {
 
     fun parseManifest(jarFile: File): MidletManifestInfo? {
         if (!jarFile.exists() || !jarFile.isFile) return null
-        return runCatching {
+        return try {
             JarFile(jarFile).use { jar ->
                 val attrs = jar.manifest?.mainAttributes ?: return null
-                // Ví dụ: "Lich Van Nien, /icon.png, vn.lich.MainMIDlet"
                 val midlet1 = attrs.getValue("MIDlet-1") ?: return null
                 val parts = midlet1.split(",").map { it.trim() }
                 if (parts.size < 3 || parts[2].isBlank()) return null
@@ -38,7 +37,9 @@ object J2meDexLoader {
                     mainClassName = normalizedClassName
                 )
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -48,69 +49,88 @@ object J2meDexLoader {
         jarFile: File,
         profileDir: File,
         parentClassLoader: ClassLoader
-    ): Result<Any> = runCatching {
-        if (!jarFile.exists() || !jarFile.isFile) {
-            throw IllegalArgumentException("Không tìm thấy tệp JAR: ${jarFile.absolutePath}")
-        }
-
-        val manifest = parseManifest(jarFile)
-            ?: throw IllegalStateException("Không tìm thấy thuộc tính MIDlet-1 hợp lệ trong MANIFEST.MF")
-
-        val dexOutDir = File(profileDir, "dex_cache").apply {
-            if (!exists()) mkdirs()
-        }
-        val optDir = File(dexOutDir, "opt").apply {
-            if (!exists()) mkdirs()
-        }
-
-        val fingerprint = "${jarFile.length()}_${jarFile.lastModified()}"
-        val dexZipFile = File(dexOutDir, "converted_midlet.jar")
-        val stampFile = File(dexOutDir, "converted_midlet.stamp")
-
-        val lockKey = dexZipFile.absolutePath
-        val lock = conversionLocks.computeIfAbsent(lockKey) { Any() }
-
-        synchronized(lock) {
-            val isCacheValid = dexZipFile.exists() &&
-                dexZipFile.length() > 0L &&
-                stampFile.exists() &&
-                stampFile.readText().trim() == fingerprint
-
-            if (!isCacheValid) {
-                dexZipFile.setWritable(true)
-                if (dexZipFile.exists()) {
-                    dexZipFile.delete()
-                }
-                convertJarToDexArchive(jarFile, dexZipFile)
-                stampFile.writeText(fingerprint)
+    ): Result<Any> {
+        return try {
+            if (!jarFile.exists() || !jarFile.isFile) {
+                return Result.failure(
+                    IllegalArgumentException("Không tìm thấy tệp JAR: ${jarFile.absolutePath}")
+                )
             }
 
-            // Android 14+ yêu cầu tệp dex phải ở chế độ chỉ đọc (read-only)
-            dexZipFile.setReadOnly()
-        }
+            val manifest = parseManifest(jarFile)
+                ?: return Result.failure(
+                    IllegalStateException("Không tìm thấy thuộc tính MIDlet-1 hợp lệ trong MANIFEST.MF")
+                )
 
-        val loader = DexClassLoader(
-            dexZipFile.absolutePath,
-            optDir.absolutePath,
-            null,
-            parentClassLoader
-        )
+            val dexOutDir = File(profileDir, "dex_cache").apply {
+                runCatching { if (!exists()) mkdirs() }
+            }
+            val optDir = File(dexOutDir, "opt").apply {
+                runCatching { if (!exists()) mkdirs() }
+            }
 
-        val midletClass = loader.loadClass(manifest.mainClassName)
-        val ctor = midletClass.getDeclaredConstructor().apply {
-            isAccessible = true
+            val fingerprint = "${jarFile.length()}_${jarFile.lastModified()}"
+            val dexZipFile = File(dexOutDir, "converted_midlet.jar")
+            val stampFile = File(dexOutDir, "converted_midlet.stamp")
+
+            val lockKey = dexZipFile.absolutePath
+            val lock = conversionLocks.computeIfAbsent(lockKey) { Any() }
+
+            synchronized(lock) {
+                val isCacheValid = runCatching {
+                    dexZipFile.exists() &&
+                        dexZipFile.length() > 0L &&
+                        stampFile.exists() &&
+                        stampFile.readText(Charsets.UTF_8).trim() == fingerprint
+                }.getOrDefault(false)
+
+                if (!isCacheValid) {
+                    runCatching {
+                        dexZipFile.setWritable(true)
+                        if (dexZipFile.exists()) {
+                            dexZipFile.delete()
+                        }
+                    }
+                    convertJarToDexArchive(jarFile, dexZipFile)
+                    runCatching {
+                        stampFile.writeText(fingerprint, Charsets.UTF_8)
+                    }
+                }
+
+                // Android 14+ yêu cầu tệp dex phải ở chế độ chỉ đọc (read-only)
+                runCatching { dexZipFile.setReadOnly() }
+            }
+
+            val loader = DexClassLoader(
+                dexZipFile.absolutePath,
+                optDir.absolutePath,
+                null,
+                parentClassLoader
+            )
+
+            val midletClass = loader.loadClass(manifest.mainClassName)
+            val ctor = midletClass.getDeclaredConstructor().apply {
+                isAccessible = true
+            }
+            val instance = ctor.newInstance()
+                ?: return Result.failure(
+                    IllegalStateException("Không khởi tạo được đối tượng MIDlet (${manifest.mainClassName})")
+                )
+            Result.success(instance)
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
-        ctor.newInstance()
     }
 
     private fun convertJarToDexArchive(inputJar: File, outputDexJar: File) {
-        val tempOutput = File(outputDexJar.parentFile, "${outputDexJar.name}.tmp")
+        val parentDir = outputDexJar.parentFile
+            ?: throw IllegalStateException("Thư mục đầu ra DEX không hợp lệ")
+        val tempOutput = File(parentDir, "${outputDexJar.name}.${System.nanoTime()}.tmp")
         if (tempOutput.exists()) {
-            tempOutput.delete()
+            runCatching { tempOutput.delete() }
         }
 
         try {
-            // Sử dụng com.android.dx.command.Main (nếu dùng dalvik-dx)
             val dxMainClass = Class.forName("com.android.dx.command.Main")
             val mainMethod = dxMainClass.getMethod("main", Array<String>::class.java)
             val args = arrayOf(
@@ -126,18 +146,20 @@ object J2meDexLoader {
             }
 
             if (outputDexJar.exists()) {
-                outputDexJar.setWritable(true)
-                outputDexJar.delete()
+                runCatching {
+                    outputDexJar.setWritable(true)
+                    outputDexJar.delete()
+                }
             }
             if (!tempOutput.renameTo(outputDexJar)) {
                 tempOutput.copyTo(outputDexJar, overwrite = true)
                 tempOutput.delete()
             }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             if (tempOutput.exists()) {
-                tempOutput.delete()
+                runCatching { tempOutput.delete() }
             }
-            throw e
+            throw t
         }
     }
 }
