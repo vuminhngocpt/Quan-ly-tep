@@ -43,12 +43,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vuminhngoc.quanlytep.model.FileNode
 import com.vuminhngoc.quanlytep.model.ItemKind
-import com.vuminhngoc.quanlytep.model.detectKind
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import java.io.File
 
 internal fun isJarArchive(item: FileNode): Boolean =
     !item.isFolder && item.name.endsWith(".jar", ignoreCase = true)
+
+internal fun resolveItemKind(item: FileNode): ItemKind {
+    if (item.isFolder) return ItemKind.FOLDER
+
+    val fromPropOrMethod = runCatching {
+        val prop = item::class.members.firstOrNull { it.name == "kind" }
+        val raw = prop?.call(item)
+        if (raw is ItemKind) raw else null
+    }.getOrNull()
+    if (fromPropOrMethod != null) return fromPropOrMethod
+
+    val ext = item.name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif" -> ItemKind.IMAGE
+        "mp4", "mkv", "avi", "mov", "webm", "3gp", "m4v" -> ItemKind.VIDEO
+        "mp3", "wav", "m4a", "aac", "ogg", "flac" -> ItemKind.AUDIO
+        "txt", "md", "markdown", "json", "csv", "log", "xml", "html", "htm", "pdf", "epub", "doc", "docx" -> ItemKind.DOC
+        "zip", "jar", "apk", "iso", "tar", "gz", "tgz", "7z", "rar" -> ItemKind.ARCHIVE
+        else -> ItemKind.FILE
+    }
+}
 
 @Composable
 fun ItemTypeBadge(
@@ -135,7 +155,7 @@ fun FileListRowCard(
     val colors = LocalExtendedColors.current
     val effectiveSelected = isSelected || selected
     val effectiveCompact = compactMode || compact
-    val kind = item.detectKind()
+    val kind = remember(item) { resolveItemKind(item) }
     val isJar = remember(item) { isJarArchive(item) }
     val childCount = remember(item) {
         if (item.isFolder) resolveFolderItemCount(item) else 0
@@ -261,7 +281,7 @@ fun FileGridTileCard(
 ) {
     val colors = LocalExtendedColors.current
     val effectiveSelected = isSelected || selected
-    val kind = item.detectKind()
+    val kind = remember(item) { resolveItemKind(item) }
     val isJar = remember(item) { isJarArchive(item) }
     val childCount = remember(item) {
         if (item.isFolder) resolveFolderItemCount(item) else 0
