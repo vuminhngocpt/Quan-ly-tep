@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -417,6 +419,7 @@ private fun E72KeyButton(
     modifier: Modifier = Modifier
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     val baseLabel = if (upperCase && key.primaryLabel.length == 1 && key.primaryLabel.first().isLetter()) {
         key.primaryLabel.uppercase(Locale.ROOT)
@@ -446,7 +449,7 @@ private fun E72KeyButton(
                         pressed = true
                         onDown(key, latchedSecondary)
                         val repeatJob = if (repeatable) {
-                            launch {
+                            coroutineScope.launch {
                                 delay(360L)
                                 while (pressed) {
                                     onDown(key, latchedSecondary)
