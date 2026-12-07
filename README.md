@@ -26,6 +26,7 @@
 
  - 04/12/2026 cập nhật tính năng giải nén tệp iso 
  - 06/12/2026 cập nhật tính năng huỷ bỏ tác vụ nén 
+ - 07/12/2026 cập nhật chạy tệp java bằng trình giả lập java 2.1 ( đang bị lỗi nhiều dòng máy chạy chip 32bit bị tự động thoát ứng dụng hoàn toàn tôi sẽ khắc phục sự cố này sớm nhất có thể vì vậy trình giả lập đang thiếu ổn định )
  ## Tải Về Các Phiên Bản
 
   - Bản cập nhật mới nhất ổn định 02
