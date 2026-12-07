@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -35,6 +36,14 @@ class J2meRuntimeEngine(
     private var midletInstance: Any? = null
 
     private var frameBuffer: Bitmap? = null
+
+    private fun unwrapThrowable(t: Throwable): Throwable {
+        var cur: Throwable = t
+        while (cur is InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException!!
+        }
+        return cur
+    }
 
     private fun ensureFrameBuffer(): Bitmap? {
         synchronized(lock) {
@@ -74,11 +83,13 @@ class J2meRuntimeEngine(
                 if (isStopping.get()) return@runCatching
                 val rmsFolder = storage.rmsDir(session.jarId)
                 if (!rmsFolder.exists()) {
-                    rmsFolder.mkdirs()
+                    runCatching { rmsFolder.mkdirs() }
                 }
-                System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
-                System.setProperty("microedition.platform", "NokiaE72-1/054.005")
-                System.setProperty("microedition.locale", "vi-VN")
+                runCatching {
+                    System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
+                    System.setProperty("microedition.platform", "NokiaE72-1/054.005")
+                    System.setProperty("microedition.locale", "vi-VN")
+                }
 
                 if (!jarFile.exists() || !jarFile.isFile) {
                     postUi {
@@ -116,24 +127,33 @@ class J2meRuntimeEngine(
                             ?: instance.javaClass.getDeclaredMethod("startApp")
                         startAppMethod.isAccessible = true
                         startAppMethod.invoke(instance)
-                    }.onFailure { err ->
-                        val msg = err.cause?.message ?: err.message ?: "Lỗi không xác định"
+                    }.onFailure { rawErr ->
+                        val rootErr = unwrapThrowable(rawErr)
+                        val msg = rootErr.localizedMessage
+                            ?: rootErr.message
+                            ?: rootErr.javaClass.simpleName
                         postUi {
-                            runtimeStatus = "Lỗi startApp: $msg"
+                            runtimeStatus = "Lỗi startApp (${rootErr.javaClass.simpleName}): $msg"
                         }
                     }
-                }.onFailure { err ->
-                    val msg = err.cause?.message ?: err.message ?: "Lỗi nạp MIDlet"
+                }.onFailure { rawErr ->
+                    val rootErr = unwrapThrowable(rawErr)
+                    val msg = rootErr.localizedMessage
+                        ?: rootErr.message
+                        ?: rootErr.javaClass.simpleName
                     postUi {
                         isRunning = false
-                        runtimeStatus = "Không nạp được MIDlet: $msg"
+                        runtimeStatus = "Không nạp được MIDlet (${rootErr.javaClass.simpleName}): $msg"
                     }
                 }
-            }.onFailure { err ->
-                val msg = err.cause?.message ?: err.message ?: "Lỗi khởi chạy máy ảo"
+            }.onFailure { rawErr ->
+                val rootErr = unwrapThrowable(rawErr)
+                val msg = rootErr.localizedMessage
+                    ?: rootErr.message
+                    ?: rootErr.javaClass.simpleName
                 postUi {
                     isRunning = false
-                    runtimeStatus = "Lỗi máy ảo J2ME: $msg"
+                    runtimeStatus = "Lỗi máy ảo J2ME (${rootErr.javaClass.simpleName}): $msg"
                 }
             }
         }.start()
@@ -203,8 +223,6 @@ class J2meRuntimeEngine(
         postUi {
             if (!isStopping.get()) {
                 screenBitmap = snapshot
-            } else if (!snapshot.isRecycled) {
-                runCatching { snapshot.recycle() }
             }
         }
     }
@@ -229,8 +247,6 @@ class J2meRuntimeEngine(
             postUi {
                 if (!isStopping.get()) {
                     screenBitmap = snapshot
-                } else if (!snapshot.isRecycled) {
-                    runCatching { snapshot.recycle() }
                 }
             }
         }
@@ -246,10 +262,20 @@ class J2meRuntimeEngine(
             current
         }
 
-        postUi {
-            isRunning = false
-            runtimeStatus = "Đã dừng giả lập"
-            screenBitmap = null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching {
+                isRunning = false
+                runtimeStatus = "Đã dừng giả lập"
+                screenBitmap = null
+            }
+        } else {
+            mainHandler.post {
+                runCatching {
+                    isRunning = false
+                    runtimeStatus = "Đã dừng giả lập"
+                    screenBitmap = null
+                }
+            }
         }
 
         instance?.let { midlet ->
