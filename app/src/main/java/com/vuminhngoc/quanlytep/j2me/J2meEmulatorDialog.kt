@@ -61,12 +61,12 @@ fun J2meEmulatorDialog(
             initError = err.localizedMessage ?: "Không thể khởi tạo phiên J2ME."
         }
         val fallback = loadedResult.getOrElse {
-            J2meEmulatorSession(
-                jarId = safeJarName.hashCode().toString(),
+            J2meSavedSession(
+                jarId = storage.buildJarId(safeJarName, safeJarPath),
                 jarName = safeJarName,
                 jarPath = safeJarPath,
-                launchCount = 1,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
+                launchCount = 1,
                 e72KeypadEnabled = true,
                 appStateNotes = "",
                 rmsStores = emptyMap()
@@ -149,7 +149,6 @@ fun J2meEmulatorDialog(
                 .padding(8.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Thanh điều khiển trên cùng
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,7 +194,6 @@ fun J2meEmulatorDialog(
                 }
             }
 
-            // Vùng màn hình MIDP hoặc tab quản lý dữ liệu lưu trữ
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -213,7 +211,7 @@ fun J2meEmulatorDialog(
                     ) {
                         val statusText = engine?.runtimeStatus
                             ?: initError
-                            ?: "Đang khởi tạo trình giả lập J2ME..."
+                            ?: "Đang khởi tạo máy ảo J2ME..."
                         Text(
                             text = statusText,
                             color = if (initError != null) Color(0xFFF87171) else Color(0xFF34D399),
@@ -274,7 +272,7 @@ fun J2meEmulatorDialog(
                     }
                 } else {
                     val totalRmsRecords = remember(session.rmsStores) {
-                        session.rmsStores.values.sumOf { it.size }
+                        session.rmsStores.values.sumOf { records -> records.size }
                     }
                     val rmsPathText = remember(session.jarId) {
                         runCatching { storage.rmsDir(session.jarId).absolutePath }
@@ -303,8 +301,8 @@ fun J2meEmulatorDialog(
                         )
                         OutlinedTextField(
                             value = noteDraft,
-                            onValueChange = { noteDraft = it },
-                            label = { Text("Ghi chú / Trạng thái lưu phiên") },
+                            onValueChange = { updatedText: String -> noteDraft = updatedText },
+                            label = { Text(text = "Ghi chú / Trạng thái lưu phiên") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -334,14 +332,14 @@ fun J2meEmulatorDialog(
                                     val cleared = runCatching {
                                         storage.clearSavedData(
                                             jarId = session.jarId,
-                                            jarName = jarFile.name,
-                                            jarPath = jarFile.absolutePath
+                                            jarName = safeJarName,
+                                            jarPath = safeJarPath
                                         )
                                     }.getOrNull()
                                     if (cleared != null) {
                                         session = cleared
                                         noteDraft = ""
-                                        lastKeyLog = "Đã xóa dữ liệu lưu của ${jarFile.name}"
+                                        lastKeyLog = "Đã xóa dữ liệu lưu của $safeJarName"
                                     } else {
                                         lastKeyLog = "Không thể xóa dữ liệu lưu."
                                     }
@@ -354,7 +352,6 @@ fun J2meEmulatorDialog(
                 }
             }
 
-            // Bàn phím ảo Nokia E72
             if (session.e72KeypadEnabled) {
                 NokiaE72KeypadOverlay(
                     onKeyPress = { key, secondary ->
