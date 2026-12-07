@@ -212,22 +212,50 @@ fun FileManagerDialogsHost(
     }
 
     j2meEmulatorTarget?.let { jarNode ->
-        val jarFile = remember(jarNode.id, jarNode.realFilePath, jarNode.name, currentPath) {
-            findLocalFile(jarNode, currentPath)
-                ?: jarNode.realFilePath
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() && !it.startsWith("content://") }
-                    ?.let { path -> File(path) }
-                ?: File(currentPath.ifBlank { "/storage/emulated/0/Download" }, jarNode.name)
+        val fallbackJarFile = remember(jarNode.id, jarNode.realFilePath, jarNode.name, currentPath) {
+            val raw = jarNode.realFilePath?.trim().orEmpty()
+            if (raw.isNotEmpty() && !raw.startsWith("content://")) {
+                File(raw)
+            } else {
+                File(currentPath.ifBlank { "/storage/emulated/0/Download" }, jarNode.name)
+            }
         }
+        var jarFile by remember(jarNode.id, jarNode.realFilePath, jarNode.name, currentPath) {
+            mutableStateOf(fallbackJarFile)
+        }
+
+        LaunchedEffect(jarNode.id, jarNode.realFilePath, jarNode.name, currentPath) {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching {
+                    findLocalFile(jarNode, currentPath) ?: fallbackJarFile
+                }.getOrDefault(fallbackJarFile)
+            }
+            jarFile = resolved
+        }
+
         val j2meStorage = remember(context.applicationContext) {
-            J2meEmulatorStorage(context.applicationContext)
+            runCatching { J2meEmulatorStorage(context.applicationContext) }.getOrNull()
         }
-        J2meEmulatorDialog(
-            jarFile = jarFile,
-            storage = j2meStorage,
-            onDismiss = { j2meEmulatorTarget = null }
-        )
+
+        if (j2meStorage != null) {
+            runCatching {
+                J2meEmulatorDialog(
+                    jarFile = jarFile,
+                    storage = j2meStorage,
+                    onDismiss = { j2meEmulatorTarget = null }
+                )
+            }.onFailure {
+                j2meEmulatorTarget = null
+                viewModel.showToast(
+                    "Không thể mở trình giả lập J2ME: ${it.localizedMessage ?: it.javaClass.simpleName}"
+                )
+            }
+        } else {
+            LaunchedEffect(jarNode.id) {
+                j2meEmulatorTarget = null
+                viewModel.showToast("Không thể khởi tạo bộ nhớ trình giả lập J2ME.")
+            }
+        }
     }
 
     if (state.showAllSourcesModal) {
