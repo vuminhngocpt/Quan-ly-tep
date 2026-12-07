@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,21 +47,48 @@ fun J2meEmulatorDialog(
     storage: J2meEmulatorStorage,
     onDismiss: () -> Unit
 ) {
-    var session by remember(jarFile.absolutePath) {
-        val loaded = storage.loadOrCreateSession(jarFile.name, jarFile.absolutePath)
-        mutableStateOf(storage.saveSession(loaded, incrementLaunch = true))
+    val safeJarPath = jarFile.absolutePath
+    val safeJarName = jarFile.name.ifBlank { "midlet.jar" }
+
+    var initError by remember(safeJarPath) { mutableStateOf<String?>(null) }
+
+    var session by remember(safeJarPath) {
+        val loadedResult = runCatching {
+            val loaded = storage.loadOrCreateSession(safeJarName, safeJarPath)
+            storage.saveSession(loaded, incrementLaunch = true)
+        }
+        loadedResult.onFailure { err ->
+            initError = err.localizedMessage ?: "Không thể khởi tạo phiên J2ME."
+        }
+        val fallback = loadedResult.getOrElse {
+            J2meEmulatorSession(
+                jarId = safeJarName.hashCode().toString(),
+                jarName = safeJarName,
+                jarPath = safeJarPath,
+                launchCount = 1,
+                lastLaunchedEpochMs = System.currentTimeMillis(),
+                e72KeypadEnabled = true,
+                appStateNotes = "",
+                rmsStores = emptyMap()
+            )
+        }
+        mutableStateOf(fallback)
     }
 
-    val engine = remember(jarFile.absolutePath, session.jarId) {
-        J2meRuntimeEngine(
-            jarFile = jarFile,
-            session = session,
-            storage = storage
-        )
+    val engine: J2meRuntimeEngine? = remember(safeJarPath, session.jarId) {
+        runCatching {
+            J2meRuntimeEngine(
+                jarFile = jarFile,
+                session = session,
+                storage = storage
+            )
+        }.onFailure { err ->
+            initError = err.localizedMessage ?: "Không thể khởi tạo J2ME Runtime Engine."
+        }.getOrNull()
     }
 
     var lastKeyLog by remember(session.jarId) {
-        mutableStateOf("Sẵn sàng nhận phím Nokia E72")
+        mutableStateOf(initError ?: "Sẵn sàng nhận phím Nokia E72")
     }
     var noteDraft by remember(session.jarId) {
         mutableStateOf(session.appStateNotes)
@@ -76,26 +104,34 @@ fun J2meEmulatorDialog(
         if (session.lastLaunchedEpochMs <= 0L) {
             "—"
         } else {
-            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-                .format(Date(session.lastLaunchedEpochMs))
+            runCatching {
+                SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                    .format(Date(session.lastLaunchedEpochMs))
+            }.getOrDefault("—")
         }
     }
 
     fun persistCurrentState() {
-        engine.stopAndPersist()
-        val updated = storage.saveSession(
-            latestSession.copy(appStateNotes = latestNoteDraft)
-        )
-        session = updated
+        runCatching { engine?.stopAndPersist() }
+        val saved = runCatching {
+            storage.saveSession(latestSession.copy(appStateNotes = latestNoteDraft))
+        }.getOrNull()
+        if (saved != null) {
+            session = saved
+        }
     }
 
     DisposableEffect(engine) {
-        engine.start()
+        if (engine != null) {
+            runCatching { engine.start() }.onFailure { err ->
+                lastKeyLog = "Lỗi khởi động MIDlet: ${err.localizedMessage ?: err.javaClass.simpleName}"
+            }
+        }
         onDispose {
-            engine.stopAndPersist()
-            storage.saveSession(
-                latestSession.copy(appStateNotes = latestNoteDraft)
-            )
+            runCatching { engine?.stopAndPersist() }
+            runCatching {
+                storage.saveSession(latestSession.copy(appStateNotes = latestNoteDraft))
+            }
         }
     }
 
@@ -138,9 +174,8 @@ fun J2meEmulatorDialog(
                     FilterChip(
                         selected = session.e72KeypadEnabled,
                         onClick = {
-                            session = storage.saveSession(
-                                session.copy(e72KeypadEnabled = !session.e72KeypadEnabled)
-                            )
+                            val next = session.copy(e72KeypadEnabled = !session.e72KeypadEnabled)
+                            session = runCatching { storage.saveSession(next) }.getOrDefault(next)
                         },
                         label = { Text("E72 Pad", fontSize = 11.sp) }
                     )
@@ -176,21 +211,38 @@ fun J2meEmulatorDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val statusText = engine?.runtimeStatus
+                            ?: initError
+                            ?: "Đang khởi tạo trình giả lập J2ME..."
                         Text(
-                            text = engine.runtimeStatus,
-                            color = Color(0xFF34D399),
+                            text = statusText,
+                            color = if (initError != null) Color(0xFFF87171) else Color(0xFF34D399),
                             fontSize = 11.sp,
                             maxLines = 1
                         )
 
-                        val bmp = engine.screenBitmap
-                        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                        val frameData: Pair<ImageBitmap, Float>? = remember(
+                            engine,
+                            engine?.screenBitmap,
+                            statusText
+                        ) {
+                            val bmp = runCatching { engine?.screenBitmap }.getOrNull()
+                            if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                                runCatching {
+                                    bmp.asImageBitmap() to (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.25f, 4f)
+                                }.getOrNull()
+                            } else {
+                                null
+                            }
+                        }
+
+                        if (frameData != null) {
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = frameData.first,
                                 contentDescription = "Màn hình giả lập Java ME",
                                 modifier = Modifier
                                     .weight(1f)
-                                    .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                                    .aspectRatio(frameData.second)
                                     .padding(vertical = 4.dp)
                             )
                         } else {
@@ -201,7 +253,7 @@ fun J2meEmulatorDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = engine.runtimeStatus.ifBlank { "Đang chuẩn bị khung hình MIDP..." },
+                                    text = statusText.ifBlank { "Đang chuẩn bị khung hình MIDP..." },
                                     color = Color(0xFF9CA3AF),
                                     fontSize = 12.sp,
                                     textAlign = TextAlign.Center
@@ -224,6 +276,10 @@ fun J2meEmulatorDialog(
                     val totalRmsRecords = remember(session.rmsStores) {
                         session.rmsStores.values.sumOf { it.size }
                     }
+                    val rmsPathText = remember(session.jarId) {
+                        runCatching { storage.rmsDir(session.jarId).absolutePath }
+                            .getOrDefault("Không xác định")
+                    }
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -236,7 +292,7 @@ fun J2meEmulatorDialog(
                             maxLines = 1
                         )
                         Text(
-                            text = "Thư mục RMS: ${storage.rmsDir(session.jarId).absolutePath}",
+                            text = "Thư mục RMS: $rmsPathText",
                             color = Color(0xFF9CA3AF),
                             fontSize = 11.sp
                         )
@@ -256,25 +312,39 @@ fun J2meEmulatorDialog(
                                 onClick = {
                                     val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                                     val cleanNote = noteDraft.trim().take(30)
-                                    session = storage.upsertRmsRecord(
-                                        session = session.copy(appStateNotes = noteDraft),
-                                        storeName = "default_rms",
-                                        recordValue = "save@$stamp:$cleanNote"
-                                    )
-                                    lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
+                                    val updated = runCatching {
+                                        storage.upsertRmsRecord(
+                                            session = session.copy(appStateNotes = noteDraft),
+                                            storeName = "default_rms",
+                                            recordValue = "save@$stamp:$cleanNote"
+                                        )
+                                    }.getOrNull()
+                                    if (updated != null) {
+                                        session = updated
+                                        lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
+                                    } else {
+                                        lastKeyLog = "Không thể lưu dữ liệu RMS."
+                                    }
                                 }
                             ) {
                                 Text("Lưu dữ liệu ngay")
                             }
                             OutlinedButton(
                                 onClick = {
-                                    session = storage.clearSavedData(
-                                        jarId = session.jarId,
-                                        jarName = jarFile.name,
-                                        jarPath = jarFile.absolutePath
-                                    )
-                                    noteDraft = ""
-                                    lastKeyLog = "Đã xóa dữ liệu lưu của ${jarFile.name}"
+                                    val cleared = runCatching {
+                                        storage.clearSavedData(
+                                            jarId = session.jarId,
+                                            jarName = jarFile.name,
+                                            jarPath = jarFile.absolutePath
+                                        )
+                                    }.getOrNull()
+                                    if (cleared != null) {
+                                        session = cleared
+                                        noteDraft = ""
+                                        lastKeyLog = "Đã xóa dữ liệu lưu của ${jarFile.name}"
+                                    } else {
+                                        lastKeyLog = "Không thể xóa dữ liệu lưu."
+                                    }
                                 }
                             ) {
                                 Text("Xóa dữ liệu lưu", color = Color(0xFFF87171))
@@ -288,7 +358,7 @@ fun J2meEmulatorDialog(
             if (session.e72KeypadEnabled) {
                 NokiaE72KeypadOverlay(
                     onKeyPress = { key, secondary ->
-                        engine.dispatchKeyDown(key, secondary)
+                        runCatching { engine?.dispatchKeyDown(key, secondary) }
                         val label = if (secondary && key.secondaryLabel != null) {
                             key.secondaryLabel
                         } else {
@@ -297,7 +367,7 @@ fun J2meEmulatorDialog(
                         lastKeyLog = "KEY_DOWN: $label (code=${key.keyCode})"
                     },
                     onKeyRelease = { key, secondary ->
-                        engine.dispatchKeyUp(key, secondary)
+                        runCatching { engine?.dispatchKeyUp(key, secondary) }
                         lastKeyLog = "KEY_UP: ${key.primaryLabel} (code=${key.keyCode})"
                     }
                 )
