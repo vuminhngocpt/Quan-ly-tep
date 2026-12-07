@@ -2,6 +2,8 @@ package com.vuminhngoc.quanlytep.j2me
 
 import dalvik.system.DexClassLoader
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 
@@ -42,9 +44,24 @@ object J2meDexLoader {
         }
     }
 
-    /**
-     * Chuyển đổi .jar -> .dex (chỉ chạy lần đầu hoặc khi .jar thay đổi, các lần sau dùng lại cache)
-     */
+    private fun sha256Short(input: String): String {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(input.toByteArray(Charsets.UTF_8))
+            digest.take(8).joinToString("") { "%02x".format(it) }
+        }.getOrElse {
+            Integer.toHexString(input.hashCode())
+        }
+    }
+
+    private fun unwrapThrowable(t: Throwable): Throwable {
+        var cur: Throwable = t
+        while (cur is InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException!!
+        }
+        return cur
+    }
+
     fun loadMidletInstance(
         jarFile: File,
         profileDir: File,
@@ -69,12 +86,12 @@ object J2meDexLoader {
                 runCatching { if (!exists()) mkdirs() }
             }
 
+            val jarKey = sha256Short(jarFile.absolutePath)
             val fingerprint = "${jarFile.length()}_${jarFile.lastModified()}"
-            val dexZipFile = File(dexOutDir, "converted_midlet.jar")
-            val stampFile = File(dexOutDir, "converted_midlet.stamp")
+            val dexZipFile = File(dexOutDir, "midlet_$jarKey.jar")
+            val stampFile = File(dexOutDir, "midlet_$jarKey.stamp")
 
-            val lockKey = dexZipFile.absolutePath
-            val lock = conversionLocks.computeIfAbsent(lockKey) { Any() }
+            val lock = conversionLocks.computeIfAbsent(dexZipFile.absolutePath) { Any() }
 
             synchronized(lock) {
                 val isCacheValid = runCatching {
@@ -101,6 +118,12 @@ object J2meDexLoader {
                 runCatching { dexZipFile.setReadOnly() }
             }
 
+            if (!dexZipFile.exists() || dexZipFile.length() <= 0L) {
+                return Result.failure(
+                    IllegalStateException("Tệp DEX đầu ra không tồn tại hoặc rỗng.")
+                )
+            }
+
             val loader = DexClassLoader(
                 dexZipFile.absolutePath,
                 optDir.absolutePath,
@@ -118,13 +141,16 @@ object J2meDexLoader {
                 )
             Result.success(instance)
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(unwrapThrowable(t))
         }
     }
 
     private fun convertJarToDexArchive(inputJar: File, outputDexJar: File) {
         val parentDir = outputDexJar.parentFile
             ?: throw IllegalStateException("Thư mục đầu ra DEX không hợp lệ")
+        if (!parentDir.exists()) {
+            parentDir.mkdirs()
+        }
         val tempOutput = File(parentDir, "${outputDexJar.name}.${System.nanoTime()}.tmp")
         if (tempOutput.exists()) {
             runCatching { tempOutput.delete() }
@@ -159,7 +185,7 @@ object J2meDexLoader {
             if (tempOutput.exists()) {
                 runCatching { tempOutput.delete() }
             }
-            throw t
+            throw unwrapThrowable(t)
         }
     }
 }
