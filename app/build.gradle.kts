@@ -56,7 +56,8 @@ android {
                 "/META-INF/NOTICE",
                 "/META-INF/NOTICE.txt",
                 "/META-INF/INDEX.LIST",
-                "/META-INF/io.netty.versions.properties"
+                "/META-INF/io.netty.versions.properties",
+                "/META-INF/versions/*/OSGI-INF/MANIFEST.MF"
             )
         }
     }
@@ -79,5 +80,6 @@ dependencies {
     implementation("org.tukaani:xz:1.9")
     implementation("commons-net:commons-net:3.11.1")
     implementation("com.hierynomus:smbj:0.13.0")
+    implementation("com.jakewharton.android.repackaged:dalvik-dx:11.0.0_r3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
