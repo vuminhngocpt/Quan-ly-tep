@@ -75,8 +75,45 @@ class J2meRuntimeEngine(
         }
     }
 
+    private fun bindDisplayFrameSink() {
+        runCatching {
+            val displayCls = Class.forName("javax.microedition.lcdui.Display")
+            val w = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
+            val h = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+
+            val setFrameSinkMethod = runCatching {
+                displayCls.getMethod("setFrameSink", java.util.function.Consumer::class.java)
+            }.getOrNull()
+
+            if (setFrameSinkMethod != null) {
+                val sink = java.util.function.Consumer<Bitmap> { bmp ->
+                    if (bmp != null) {
+                        renderFrame(bmp)
+                    }
+                }
+                setFrameSinkMethod.invoke(null, sink)
+            }
+
+            val getActiveMethod = runCatching {
+                displayCls.getMethod("getActiveDisplay")
+            }.getOrNull()
+            val activeDisplay = getActiveMethod?.invoke(null)
+            if (activeDisplay != null) {
+                runCatching {
+                    val configureMethod = displayCls.getMethod(
+                        "configureScreenSize",
+                        Int::class.javaPrimitiveType!!,
+                        Int::class.javaPrimitiveType!!
+                    )
+                    configureMethod.invoke(activeDisplay, w, h)
+                }
+            }
+        }
+    }
+
     fun start() {
-        if (isRunning || isStopping.get()) return
+        if (isRunning) return
+        isStopping.set(false)
 
         Thread {
             runCatching {
@@ -90,6 +127,8 @@ class J2meRuntimeEngine(
                     System.setProperty("microedition.platform", "NokiaE72-1/054.005")
                     System.setProperty("microedition.locale", "vi-VN")
                 }
+
+                bindDisplayFrameSink()
 
                 if (!jarFile.exists() || !jarFile.isFile) {
                     postUi {
@@ -114,6 +153,7 @@ class J2meRuntimeEngine(
                         midletInstance = instance
                     }
 
+                    bindDisplayFrameSink()
                     renderBootSplash()
                     postUi {
                         if (!isStopping.get()) {
