@@ -34,73 +34,106 @@ class J2meRuntimeEngine(
     @Volatile
     private var midletInstance: Any? = null
 
-    private val frameBuffer: Bitmap = Bitmap.createBitmap(
-        session.screenWidth.coerceAtLeast(240),
-        session.screenHeight.coerceAtLeast(320),
-        Bitmap.Config.ARGB_8888
-    )
+    private var frameBuffer: Bitmap? = null
+
+    private fun ensureFrameBuffer(): Bitmap? {
+        synchronized(lock) {
+            if (isStopping.get()) return null
+            val current = frameBuffer
+            if (current != null && !current.isRecycled) {
+                return current
+            }
+            val w = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
+            val h = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+            val created = runCatching {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            frameBuffer = created
+            return created
+        }
+    }
 
     private fun postUi(action: () -> Unit) {
+        if (isStopping.get()) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            action()
+            runCatching(action)
         } else {
-            mainHandler.post(action)
+            mainHandler.post {
+                if (!isStopping.get()) {
+                    runCatching(action)
+                }
+            }
         }
     }
 
     fun start() {
         if (isRunning || isStopping.get()) return
-        isStopping.set(false)
 
         Thread {
-            if (isStopping.get()) return@Thread
-            val rmsFolder = storage.rmsDir(session.jarId)
-            if (!rmsFolder.exists()) {
-                rmsFolder.mkdirs()
-            }
-            System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
-            System.setProperty("microedition.platform", "NokiaE72-1/054.005")
-            System.setProperty("microedition.locale", "vi-VN")
-
-            val parentLoader = javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
-            val loadResult = J2meDexLoader.loadMidletInstance(
-                jarFile = jarFile,
-                profileDir = storage.profileDir(session.jarId),
-                parentClassLoader = parentLoader
-            )
-
-            if (isStopping.get()) return@Thread
-
-            loadResult.onSuccess { instance ->
-                synchronized(lock) {
-                    if (isStopping.get()) return@onSuccess
-                    midletInstance = instance
+            runCatching {
+                if (isStopping.get()) return@runCatching
+                val rmsFolder = storage.rmsDir(session.jarId)
+                if (!rmsFolder.exists()) {
+                    rmsFolder.mkdirs()
                 }
+                System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
+                System.setProperty("microedition.platform", "NokiaE72-1/054.005")
+                System.setProperty("microedition.locale", "vi-VN")
 
-                renderBootSplash()
-                postUi {
-                    if (!isStopping.get()) {
-                        isRunning = true
-                        runtimeStatus = "Đang chạy: ${jarFile.name}"
-                    }
-                }
-
-                runCatching {
-                    val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
-                        ?: instance.javaClass.getDeclaredMethod("startApp")
-                    startAppMethod.isAccessible = true
-                    startAppMethod.invoke(instance)
-                }.onFailure { err ->
-                    val msg = err.cause?.message ?: err.message ?: "Lỗi không xác định"
+                if (!jarFile.exists() || !jarFile.isFile) {
                     postUi {
-                        runtimeStatus = "Lỗi startApp: $msg"
+                        isRunning = false
+                        runtimeStatus = "Không tìm thấy tệp JAR: ${jarFile.name}"
+                    }
+                    return@runCatching
+                }
+
+                val parentLoader = javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
+                val loadResult = J2meDexLoader.loadMidletInstance(
+                    jarFile = jarFile,
+                    profileDir = storage.profileDir(session.jarId),
+                    parentClassLoader = parentLoader
+                )
+
+                if (isStopping.get()) return@runCatching
+
+                loadResult.onSuccess { instance ->
+                    synchronized(lock) {
+                        if (isStopping.get()) return@onSuccess
+                        midletInstance = instance
+                    }
+
+                    renderBootSplash()
+                    postUi {
+                        if (!isStopping.get()) {
+                            isRunning = true
+                            runtimeStatus = "Đang chạy: ${jarFile.name}"
+                        }
+                    }
+
+                    runCatching {
+                        val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
+                            ?: instance.javaClass.getDeclaredMethod("startApp")
+                        startAppMethod.isAccessible = true
+                        startAppMethod.invoke(instance)
+                    }.onFailure { err ->
+                        val msg = err.cause?.message ?: err.message ?: "Lỗi không xác định"
+                        postUi {
+                            runtimeStatus = "Lỗi startApp: $msg"
+                        }
+                    }
+                }.onFailure { err ->
+                    val msg = err.cause?.message ?: err.message ?: "Lỗi nạp MIDlet"
+                    postUi {
+                        isRunning = false
+                        runtimeStatus = "Không nạp được MIDlet: $msg"
                     }
                 }
             }.onFailure { err ->
-                val msg = err.message ?: "Lỗi nạp MIDlet"
+                val msg = err.cause?.message ?: err.message ?: "Lỗi khởi chạy máy ảo"
                 postUi {
                     isRunning = false
-                    runtimeStatus = "Không nạp được MIDlet: $msg"
+                    runtimeStatus = "Lỗi máy ảo J2ME: $msg"
                 }
             }
         }.start()
@@ -170,25 +203,34 @@ class J2meRuntimeEngine(
         postUi {
             if (!isStopping.get()) {
                 screenBitmap = snapshot
+            } else if (!snapshot.isRecycled) {
+                runCatching { snapshot.recycle() }
             }
         }
     }
 
     private fun renderBootSplash() {
         synchronized(lock) {
-            if (isStopping.get() || frameBuffer.isRecycled) return
-            val canvas = Canvas(frameBuffer)
-            canvas.drawColor(Color.BLACK)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 18f
-            }
-            canvas.drawText("J2ME Runtime Ready", 24f, 60f, paint)
-            canvas.drawText(jarFile.name, 24f, 90f, paint)
-            val snapshot = frameBuffer.copy(Bitmap.Config.ARGB_8888, false)
+            if (isStopping.get()) return
+            val buf = ensureFrameBuffer() ?: return
+            if (buf.isRecycled) return
+            val snapshot = runCatching {
+                val canvas = Canvas(buf)
+                canvas.drawColor(Color.BLACK)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 18f
+                }
+                canvas.drawText("J2ME Runtime Ready", 24f, 60f, paint)
+                canvas.drawText(jarFile.name, 24f, 90f, paint)
+                buf.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull() ?: return
+
             postUi {
                 if (!isStopping.get()) {
                     screenBitmap = snapshot
+                } else if (!snapshot.isRecycled) {
+                    runCatching { snapshot.recycle() }
                 }
             }
         }
@@ -223,9 +265,12 @@ class J2meRuntimeEngine(
         }
 
         synchronized(lock) {
-            if (!frameBuffer.isRecycled) {
-                frameBuffer.recycle()
+            frameBuffer?.let { buf ->
+                if (!buf.isRecycled) {
+                    runCatching { buf.recycle() }
+                }
             }
+            frameBuffer = null
         }
     }
 }
