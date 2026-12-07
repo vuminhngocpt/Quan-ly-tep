@@ -24,23 +24,69 @@ data class J2meSavedSession(
 class J2meEmulatorStorage(private val context: Context) {
 
     private val rootDir: File by lazy {
-        File(context.filesDir, "j2me_profiles").apply { if (!exists()) mkdirs() }
+        File(context.filesDir, "j2me_profiles").apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
+    private fun ensureDir(dir: File): File {
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
     }
 
     fun buildJarId(jarName: String, jarPath: String): String {
-        val raw = "${jarName.lowercase(Locale.ROOT)}|${jarPath.trim()}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+        val raw = "${jarName.trim().lowercase(Locale.ROOT)}|${jarPath.trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }.take(24)
     }
 
     fun profileDir(jarId: String): File =
-        File(rootDir, jarId).apply { if (!exists()) mkdirs() }
+        ensureDir(File(rootDir, jarId))
 
     fun rmsDir(jarId: String): File =
-        File(profileDir(jarId), "rms").apply { if (!exists()) mkdirs() }
+        ensureDir(File(profileDir(jarId), "rms"))
 
     private fun sessionFile(jarId: String): File =
         File(profileDir(jarId), "session_state.json")
+
+    private fun sanitizeStoreFileName(storeName: String): String {
+        val cleaned = storeName
+            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+            .trim('_')
+            .ifBlank { "default_rms" }
+            .take(60)
+        return "$cleaned.rms.json"
+    }
+
+    private fun writeTextAtomic(targetFile: File, content: String) {
+        val parent = targetFile.parentFile ?: return
+        ensureDir(parent)
+        val tmpFile = File(parent, "${targetFile.name}.tmp")
+        tmpFile.writeText(content, Charsets.UTF_8)
+        if (targetFile.exists() && !targetFile.delete()) {
+            tmpFile.copyTo(targetFile, overwrite = true)
+            tmpFile.delete()
+            return
+        }
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.copyTo(targetFile, overwrite = true)
+            tmpFile.delete()
+        }
+    }
+
+    private fun syncRmsStoreFile(jarId: String, storeName: String, records: List<String>) {
+        runCatching {
+            val storeFile = File(rmsDir(jarId), sanitizeStoreFileName(storeName))
+            val payload = JSONObject().apply {
+                put("storeName", storeName)
+                put("updatedAtEpochMs", System.currentTimeMillis())
+                put("records", JSONArray(records))
+            }
+            writeTextAtomic(storeFile, payload.toString(2))
+        }
+    }
 
     fun loadOrCreateSession(jarName: String, jarPath: String): J2meSavedSession {
         val id = buildJarId(jarName, jarPath)
@@ -55,7 +101,7 @@ class J2meEmulatorStorage(private val context: Context) {
             )
         }
         return runCatching {
-            val obj = JSONObject(file.readText())
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
             val rmsObj = obj.optJSONObject("rmsStores") ?: JSONObject()
             val rmsMap = mutableMapOf<String, List<String>>()
             rmsObj.keys().forEach { storeName ->
@@ -63,13 +109,13 @@ class J2meEmulatorStorage(private val context: Context) {
                 rmsMap[storeName] = List(arr.length()) { idx -> arr.optString(idx, "") }
             }
             J2meSavedSession(
-                jarId = obj.optString("jarId", id),
-                jarName = obj.optString("jarName", jarName),
+                jarId = obj.optString("jarId", id).ifBlank { id },
+                jarName = obj.optString("jarName", jarName).ifBlank { jarName },
                 jarPath = obj.optString("jarPath", jarPath),
                 lastLaunchedEpochMs = obj.optLong("lastLaunchedEpochMs", 0L),
-                launchCount = obj.optInt("launchCount", 0),
-                screenWidth = obj.optInt("screenWidth", 320),
-                screenHeight = obj.optInt("screenHeight", 240),
+                launchCount = obj.optInt("launchCount", 0).coerceAtLeast(0),
+                screenWidth = obj.optInt("screenWidth", 320).coerceAtLeast(96),
+                screenHeight = obj.optInt("screenHeight", 240).coerceAtLeast(96),
                 e72KeypadEnabled = obj.optBoolean("e72KeypadEnabled", true),
                 e72CompactLayout = obj.optBoolean("e72CompactLayout", false),
                 rmsStores = rmsMap,
@@ -87,7 +133,9 @@ class J2meEmulatorStorage(private val context: Context) {
     }
 
     fun saveSession(session: J2meSavedSession, incrementLaunch: Boolean = false): J2meSavedSession {
+        val cleanId = session.jarId.ifBlank { buildJarId(session.jarName, session.jarPath) }
         val toSave = session.copy(
+            jarId = cleanId,
             lastLaunchedEpochMs = System.currentTimeMillis(),
             launchCount = if (incrementLaunch) session.launchCount + 1 else session.launchCount
         )
@@ -109,7 +157,7 @@ class J2meEmulatorStorage(private val context: Context) {
             }
             put("rmsStores", rmsJson)
         }
-        sessionFile(toSave.jarId).writeText(json.toString(2))
+        writeTextAtomic(sessionFile(toSave.jarId), json.toString(2))
         return toSave
     }
 
@@ -118,20 +166,26 @@ class J2meEmulatorStorage(private val context: Context) {
         storeName: String,
         recordValue: String
     ): J2meSavedSession {
-        val current = session.rmsStores[storeName].orEmpty().toMutableList()
+        val cleanStore = storeName.trim().ifBlank { "default_rms" }
+        val current = session.rmsStores[cleanStore].orEmpty().toMutableList()
         current.add(recordValue)
-        val updated = session.copy(rmsStores = session.rmsStores + (storeName to current))
-        return saveSession(updated, incrementLaunch = false)
+        val updated = session.copy(rmsStores = session.rmsStores + (cleanStore to current))
+        val saved = saveSession(updated, incrementLaunch = false)
+        syncRmsStoreFile(saved.jarId, cleanStore, current)
+        return saved
     }
 
     fun clearSavedData(jarId: String, jarName: String, jarPath: String): J2meSavedSession {
-        val dir = profileDir(jarId)
+        val cleanId = jarId.ifBlank { buildJarId(jarName, jarPath) }
+        val dir = File(rootDir, cleanId)
         if (dir.exists()) {
             dir.deleteRecursively()
         }
+        ensureDir(dir)
+        ensureDir(File(dir, "rms"))
         return saveSession(
             J2meSavedSession(
-                jarId = jarId,
+                jarId = cleanId,
                 jarName = jarName,
                 jarPath = jarPath,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
