@@ -4,10 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicBoolean
 
 class J2meRuntimeEngine(
     private val jarFile: File,
@@ -23,49 +27,87 @@ class J2meRuntimeEngine(
     var isRunning by mutableStateOf(false)
         private set
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+    private val isStopping = AtomicBoolean(false)
+
+    @Volatile
     private var midletInstance: Any? = null
-    private val frameBuffer = Bitmap.createBitmap(
+
+    private val frameBuffer: Bitmap = Bitmap.createBitmap(
         session.screenWidth.coerceAtLeast(240),
         session.screenHeight.coerceAtLeast(320),
         Bitmap.Config.ARGB_8888
     )
 
+    private fun postUi(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     fun start() {
-        if (isRunning) return
+        if (isRunning || isStopping.get()) return
+        isStopping.set(false)
+
         Thread {
+            if (isStopping.get()) return@Thread
             val rmsFolder = storage.rmsDir(session.jarId)
+            if (!rmsFolder.exists()) {
+                rmsFolder.mkdirs()
+            }
             System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
             System.setProperty("microedition.platform", "NokiaE72-1/054.005")
             System.setProperty("microedition.locale", "vi-VN")
 
+            val parentLoader = javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
             val loadResult = J2meDexLoader.loadMidletInstance(
                 jarFile = jarFile,
                 profileDir = storage.profileDir(session.jarId),
-                parentClassLoader = javaClass.classLoader!!
+                parentClassLoader = parentLoader
             )
 
+            if (isStopping.get()) return@Thread
+
             loadResult.onSuccess { instance ->
-                midletInstance = instance
-                isRunning = true
-                runtimeStatus = "Đang chạy: ${jarFile.name}"
+                synchronized(lock) {
+                    if (isStopping.get()) return@onSuccess
+                    midletInstance = instance
+                }
+
                 renderBootSplash()
+                postUi {
+                    if (!isStopping.get()) {
+                        isRunning = true
+                        runtimeStatus = "Đang chạy: ${jarFile.name}"
+                    }
+                }
 
                 runCatching {
-                    val startAppMethod = instance.javaClass.getDeclaredMethod("startApp").apply {
-                        isAccessible = true
-                    }
+                    val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
+                        ?: instance.javaClass.getDeclaredMethod("startApp")
+                    startAppMethod.isAccessible = true
                     startAppMethod.invoke(instance)
                 }.onFailure { err ->
-                    runtimeStatus = "Lỗi startApp: ${err.cause?.message ?: err.message}"
+                    val msg = err.cause?.message ?: err.message ?: "Lỗi không xác định"
+                    postUi {
+                        runtimeStatus = "Lỗi startApp: $msg"
+                    }
                 }
             }.onFailure { err ->
-                isRunning = false
-                runtimeStatus = "Không nạp được MIDlet: ${err.message}"
+                val msg = err.message ?: "Lỗi nạp MIDlet"
+                postUi {
+                    isRunning = false
+                    runtimeStatus = "Không nạp được MIDlet: $msg"
+                }
             }
         }.start()
     }
 
     fun dispatchKeyDown(key: NokiaE72Key, useSecondary: Boolean) {
+        if (isStopping.get()) return
         val instance = midletInstance ?: return
         runCatching {
             val targetCode = resolveKeyCode(key, useSecondary)
@@ -74,6 +116,7 @@ class J2meRuntimeEngine(
     }
 
     fun dispatchKeyUp(key: NokiaE72Key, useSecondary: Boolean) {
+        if (isStopping.get()) return
         val instance = midletInstance ?: return
         runCatching {
             val targetCode = resolveKeyCode(key, useSecondary)
@@ -88,6 +131,18 @@ class J2meRuntimeEngine(
         return key.keyCode
     }
 
+    private fun findMethodInHierarchy(startClass: Class<*>, name: String, vararg paramTypes: Class<*>): Method? {
+        var current: Class<*>? = startClass
+        while (current != null) {
+            val found = runCatching {
+                current.getDeclaredMethod(name, *paramTypes)
+            }.getOrNull()
+            if (found != null) return found
+            current = current.superclass
+        }
+        return null
+    }
+
     private fun invokeCurrentDisplayableKey(methodName: String, midlet: Any, keyCode: Int) {
         val displayCls = Class.forName("javax.microedition.lcdui.Display")
         val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
@@ -96,40 +151,80 @@ class J2meRuntimeEngine(
         val getCurrent = displayCls.getMethod("getCurrent")
         val currentScreen = getCurrent.invoke(displayObj) ?: return
 
-        val keyMethod = currentScreen.javaClass.getMethod(methodName, Int::class.javaPrimitiveType)
+        val keyMethod = findMethodInHierarchy(
+            currentScreen.javaClass,
+            methodName,
+            Int::class.javaPrimitiveType!!
+        ) ?: return
+        keyMethod.isAccessible = true
         keyMethod.invoke(currentScreen, keyCode)
     }
 
     fun renderFrame(bitmap: Bitmap) {
-        screenBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        if (isStopping.get() || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+        val snapshot = runCatching {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }.getOrNull() ?: return
+
+        postUi {
+            if (!isStopping.get()) {
+                screenBitmap = snapshot
+            }
+        }
     }
 
     private fun renderBootSplash() {
-        val canvas = Canvas(frameBuffer)
-        canvas.drawColor(Color.BLACK)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 18f
+        synchronized(lock) {
+            if (isStopping.get() || frameBuffer.isRecycled) return
+            val canvas = Canvas(frameBuffer)
+            canvas.drawColor(Color.BLACK)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 18f
+            }
+            canvas.drawText("J2ME Runtime Ready", 24f, 60f, paint)
+            canvas.drawText(jarFile.name, 24f, 90f, paint)
+            val snapshot = frameBuffer.copy(Bitmap.Config.ARGB_8888, false)
+            postUi {
+                if (!isStopping.get()) {
+                    screenBitmap = snapshot
+                }
+            }
         }
-        canvas.drawText("J2ME Runtime Ready", 24f, 60f, paint)
-        canvas.drawText(jarFile.name, 24f, 90f, paint)
-        screenBitmap = frameBuffer.copy(Bitmap.Config.ARGB_8888, false)
     }
 
     fun stopAndPersist() {
-        isRunning = false
-        midletInstance?.let { instance ->
+        if (!isStopping.compareAndSet(false, true)) return
+        mainHandler.removeCallbacksAndMessages(null)
+
+        val instance = synchronized(lock) {
+            val current = midletInstance
+            midletInstance = null
+            current
+        }
+
+        postUi {
+            isRunning = false
+            runtimeStatus = "Đã dừng giả lập"
+            screenBitmap = null
+        }
+
+        instance?.let { midlet ->
             runCatching {
-                val destroyMethod = instance.javaClass.getDeclaredMethod(
+                val destroyMethod = findMethodInHierarchy(
+                    midlet.javaClass,
                     "destroyApp",
-                    Boolean::class.javaPrimitiveType
-                ).apply { isAccessible = true }
-                destroyMethod.invoke(instance, true)
+                    Boolean::class.javaPrimitiveType!!
+                ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
+                destroyMethod.isAccessible = true
+                destroyMethod.invoke(midlet, true)
             }
         }
-        midletInstance = null
-        if (!frameBuffer.isRecycled) {
-            frameBuffer.recycle()
+
+        synchronized(lock) {
+            if (!frameBuffer.isRecycled) {
+                frameBuffer.recycle()
+            }
         }
     }
 }
