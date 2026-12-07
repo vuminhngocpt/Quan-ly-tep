@@ -3,6 +3,7 @@ package javax.microedition.lcdui;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 
@@ -22,12 +23,28 @@ public class Graphics {
     private final Paint paint;
     private int currentColor = 0x00000000;
     private int strokeStyle = SOLID;
+    private Font currentFont = Font.getDefaultFont();
+
+    private int translateX = 0;
+    private int translateY = 0;
+    private int clipX = 0;
+    private int clipY = 0;
+    private int clipWidth;
+    private int clipHeight;
+    private final int baseSaveCount;
 
     public Graphics(Canvas canvas) {
         this.canvas = canvas;
         this.paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         this.paint.setTextSize(14f);
+        this.clipWidth = canvas != null ? canvas.getWidth() : 240;
+        this.clipHeight = canvas != null ? canvas.getHeight() : 320;
+        this.baseSaveCount = canvas != null ? canvas.save() : 0;
         setColor(0x00000000);
+    }
+
+    public Graphics(Bitmap bitmap) {
+        this(new Canvas(bitmap));
     }
 
     public Canvas getAndroidCanvas() {
@@ -50,12 +67,87 @@ public class Graphics {
         return currentColor;
     }
 
+    public Font getFont() {
+        return currentFont;
+    }
+
+    public void setFont(Font font) {
+        this.currentFont = font != null ? font : Font.getDefaultFont();
+        float textSize = currentFont.getSize() == Font.SIZE_LARGE ? 18f
+                : (currentFont.getSize() == Font.SIZE_SMALL ? 11f : 14f);
+        paint.setTextSize(textSize);
+        paint.setFakeBoldText((currentFont.getStyle() & Font.STYLE_BOLD) != 0);
+        paint.setTextSkewX((currentFont.getStyle() & Font.STYLE_ITALIC) != 0 ? -0.25f : 0f);
+        paint.setUnderlineText((currentFont.getStyle() & Font.STYLE_UNDERLINED) != 0);
+    }
+
     public void setStrokeStyle(int style) {
         this.strokeStyle = style;
     }
 
     public int getStrokeStyle() {
         return strokeStyle;
+    }
+
+    public void translate(int x, int y) {
+        this.translateX += x;
+        this.translateY += y;
+        if (canvas != null) {
+            canvas.translate(x, y);
+        }
+    }
+
+    public int getTranslateX() {
+        return translateX;
+    }
+
+    public int getTranslateY() {
+        return translateY;
+    }
+
+    public int getClipX() {
+        return clipX;
+    }
+
+    public int getClipY() {
+        return clipY;
+    }
+
+    public int getClipWidth() {
+        return clipWidth;
+    }
+
+    public int getClipHeight() {
+        return clipHeight;
+    }
+
+    public void clipRect(int x, int y, int width, int height) {
+        int nx1 = Math.max(clipX, x);
+        int ny1 = Math.max(clipY, y);
+        int nx2 = Math.min(clipX + clipWidth, x + Math.max(0, width));
+        int ny2 = Math.min(clipY + clipHeight, y + Math.max(0, height));
+        clipX = nx1;
+        clipY = ny1;
+        clipWidth = Math.max(0, nx2 - nx1);
+        clipHeight = Math.max(0, ny2 - ny1);
+        if (canvas != null) {
+            canvas.clipRect(new Rect(clipX, clipY, clipX + clipWidth, clipY + clipHeight));
+        }
+    }
+
+    public void setClip(int x, int y, int width, int height) {
+        clipX = x;
+        clipY = y;
+        clipWidth = Math.max(0, width);
+        clipHeight = Math.max(0, height);
+        if (canvas != null) {
+            if (baseSaveCount > 0 && canvas.getSaveCount() >= baseSaveCount) {
+                canvas.restoreToCount(baseSaveCount);
+                canvas.save();
+                canvas.translate(translateX, translateY);
+            }
+            canvas.clipRect(new Rect(clipX, clipY, clipX + clipWidth, clipY + clipHeight));
+        }
     }
 
     public void drawLine(int x1, int y1, int x2, int y2) {
@@ -83,6 +175,26 @@ public class Graphics {
         canvas.drawRoundRect(new RectF(x, y, x + width, y + height), arcWidth / 2f, arcHeight / 2f, paint);
     }
 
+    public void drawArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
+        paint.setStyle(Paint.Style.STROKE);
+        canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, false, paint);
+    }
+
+    public void fillArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
+        paint.setStyle(Paint.Style.FILL);
+        canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, true, paint);
+    }
+
+    public void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3) {
+        paint.setStyle(Paint.Style.FILL);
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        path.lineTo(x3, y3);
+        path.close();
+        canvas.drawPath(path, paint);
+    }
+
     public void drawString(String str, int x, int y, int anchor) {
         if (str == null) return;
         paint.setStyle(Paint.Style.FILL);
@@ -107,6 +219,29 @@ public class Graphics {
         canvas.drawText(str, drawX, drawY, paint);
     }
 
+    public void drawSubstring(String str, int offset, int len, int x, int y, int anchor) {
+        if (str == null || len <= 0) return;
+        int start = Math.max(0, Math.min(offset, str.length()));
+        int end = Math.min(str.length(), start + len);
+        drawString(str.substring(start, end), x, y, anchor);
+    }
+
+    public void drawChar(char character, int x, int y, int anchor) {
+        drawString(String.valueOf(character), x, y, anchor);
+    }
+
+    public void drawChars(char[] data, int offset, int length, int x, int y, int anchor) {
+        if (data == null || length <= 0) return;
+        int start = Math.max(0, Math.min(offset, data.length));
+        int count = Math.max(0, Math.min(length, data.length - start));
+        drawString(new String(data, start, count), x, y, anchor);
+    }
+
+    public void drawImage(Image img, int x, int y, int anchor) {
+        if (img == null) return;
+        drawImage(img.getBitmap(), x, y, anchor);
+    }
+
     public void drawImage(Bitmap img, int x, int y, int anchor) {
         if (img == null || img.isRecycled()) return;
         float drawX = x;
@@ -124,12 +259,33 @@ public class Graphics {
         canvas.drawBitmap(img, drawX, drawY, paint);
     }
 
-    public void clipRect(int x, int y, int width, int height) {
-        canvas.clipRect(new Rect(x, y, x + width, y + height));
+    public void drawRegion(Image src, int xSrc, int ySrc, int width, int height,
+                           int transform, int xDest, int yDest, int anchor) {
+        if (src == null || src.getBitmap() == null || width <= 0 || height <= 0) return;
+        Bitmap bmp = src.getBitmap();
+        int safeX = Math.max(0, Math.min(xSrc, bmp.getWidth()));
+        int safeY = Math.max(0, Math.min(ySrc, bmp.getHeight()));
+        int safeW = Math.max(1, Math.min(width, bmp.getWidth() - safeX));
+        int safeH = Math.max(1, Math.min(height, bmp.getHeight() - safeY));
+
+        int drawX = xDest;
+        int drawY = yDest;
+        if ((anchor & RIGHT) != 0) drawX -= safeW;
+        else if ((anchor & HCENTER) != 0) drawX -= safeW / 2;
+        if ((anchor & BOTTOM) != 0) drawY -= safeH;
+        else if ((anchor & VCENTER) != 0) drawY -= safeH / 2;
+
+        Rect srcRect = new Rect(safeX, safeY, safeX + safeW, safeY + safeH);
+        Rect dstRect = new Rect(drawX, drawY, drawX + safeW, drawY + safeH);
+        canvas.drawBitmap(bmp, srcRect, dstRect, paint);
     }
 
-    public void setClip(int x, int y, int width, int height) {
-        canvas.save();
-        canvas.clipRect(new Rect(x, y, x + width, y + height));
+    public void drawRGB(int[] rgbData, int offset, int scanlength, int x, int y,
+                        int width, int height, boolean processAlpha) {
+        if (rgbData == null || width <= 0 || height <= 0) return;
+        if (offset < 0 || offset + (height - 1) * scanlength + width > rgbData.length) return;
+        Bitmap bmp = Bitmap.createBitmap(rgbData, offset, scanlength, width, height,
+                processAlpha ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565);
+        canvas.drawBitmap(bmp, x, y, paint);
     }
 }
