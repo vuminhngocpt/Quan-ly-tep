@@ -6,6 +6,10 @@ public abstract class Canvas extends Displayable {
     public static final int LEFT = 2;
     public static final int RIGHT = 5;
     public static final int FIRE = 8;
+    public static final int GAME_A = 9;
+    public static final int GAME_B = 10;
+    public static final int GAME_C = 11;
+    public static final int GAME_D = 12;
 
     public static final int KEY_NUM0 = '0';
     public static final int KEY_NUM1 = '1';
@@ -20,8 +24,24 @@ public abstract class Canvas extends Displayable {
     public static final int KEY_STAR = '*';
     public static final int KEY_POUND = '#';
 
+    private int width = 240;
+    private int height = 320;
+
     protected Canvas() {
         super();
+    }
+
+    public int getWidth() {
+        return width;
+    }
+
+    public int getHeight() {
+        return height;
+    }
+
+    public void setScreenSize(int width, int height) {
+        if (width > 0) this.width = width;
+        if (height > 0) this.height = height;
     }
 
     public int getGameAction(int keyCode) {
@@ -50,6 +70,22 @@ public abstract class Canvas extends Displayable {
             case '5':
             case '\n':
                 return FIRE;
+            case '1':
+            case 'q':
+            case 'Q':
+                return GAME_A;
+            case '3':
+            case 'e':
+            case 'E':
+                return GAME_B;
+            case '7':
+            case 'z':
+            case 'Z':
+                return GAME_C;
+            case '9':
+            case 'c':
+            case 'C':
+                return GAME_D;
             default:
                 return 0;
         }
@@ -67,6 +103,14 @@ public abstract class Canvas extends Displayable {
                 return -4;
             case FIRE:
                 return -5;
+            case GAME_A:
+                return '1';
+            case GAME_B:
+                return '3';
+            case GAME_C:
+                return '7';
+            case GAME_D:
+                return '9';
             default:
                 return 0;
         }
