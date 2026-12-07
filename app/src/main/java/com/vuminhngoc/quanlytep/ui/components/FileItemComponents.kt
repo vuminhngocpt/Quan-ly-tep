@@ -4,11 +4,31 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -21,9 +41,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vuminhngoc.quanlytep.model.*
+import com.vuminhngoc.quanlytep.model.FileNode
+import com.vuminhngoc.quanlytep.model.ItemKind
+import com.vuminhngoc.quanlytep.model.detectKind
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import java.io.File
+
+internal fun isJarArchive(item: FileNode): Boolean =
+    !item.isFolder && item.name.endsWith(".jar", ignoreCase = true)
 
 @Composable
 fun ItemTypeBadge(
@@ -62,7 +87,6 @@ private fun resolveFolderItemCount(item: FileNode): Int {
     val children = item.children
     if (!children.isNullOrEmpty()) return children.size
 
-    // Nếu có các thuộc tính đếm sẵn trên FileNode thì dùng
     val propCount = runCatching {
         val kClass = item::class
         val candidateNames = listOf("childCount", "itemCount", "fileCount", "childrenCount", "count")
@@ -77,7 +101,6 @@ private fun resolveFolderItemCount(item: FileNode): Int {
     }.getOrNull()
     if (propCount != null && propCount > 0) return propCount
 
-    // Thử đếm trực tiếp từ đường dẫn thực tế nếu có quyền đọc thư mục
     val rawPath = item.realFilePath?.trim().orEmpty()
     if (rawPath.isNotEmpty() && !rawPath.startsWith("content://")) {
         val dir = File(rawPath)
@@ -106,12 +129,14 @@ fun FileListRowCard(
     onToggleSelect: () -> Unit = {},
     onMoreClick: () -> Unit = {},
     onEditClick: () -> Unit = onMoreClick,
+    onRunJava: (FileNode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalExtendedColors.current
     val effectiveSelected = isSelected || selected
     val effectiveCompact = compactMode || compact
     val kind = item.detectKind()
+    val isJar = remember(item) { isJarArchive(item) }
     val childCount = remember(item) {
         if (item.isFolder) resolveFolderItemCount(item) else 0
     }
@@ -186,6 +211,20 @@ fun FileListRowCard(
                 }
             }
 
+            if (isJar) {
+                IconButton(
+                    onClick = { onRunJava(item) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = "Chạy Java",
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             if (showMoreButton) {
                 IconButton(
                     onClick = onEditClick,
@@ -217,11 +256,13 @@ fun FileGridTileCard(
     onToggleSelect: () -> Unit = {},
     onMoreClick: () -> Unit = {},
     onEditClick: () -> Unit = onMoreClick,
+    onRunJava: (FileNode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalExtendedColors.current
     val effectiveSelected = isSelected || selected
     val kind = item.detectKind()
+    val isJar = remember(item) { isJarArchive(item) }
     val childCount = remember(item) {
         if (item.isFolder) resolveFolderItemCount(item) else 0
     }
@@ -262,17 +303,32 @@ fun FileGridTileCard(
                 } else {
                     Spacer(modifier = Modifier.size(20.dp))
                 }
-                if (showMoreButton) {
-                    IconButton(
-                        onClick = onEditClick,
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = "Tùy chọn",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isJar) {
+                        IconButton(
+                            onClick = { onRunJava(item) },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = "Chạy Java",
+                                tint = colors.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    if (showMoreButton) {
+                        IconButton(
+                            onClick = onEditClick,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "Tùy chọn",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
