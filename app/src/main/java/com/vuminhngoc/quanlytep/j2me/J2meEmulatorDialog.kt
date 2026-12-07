@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,20 +50,16 @@ fun J2meEmulatorDialog(
 ) {
     val safeJarPath = jarFile.absolutePath
     val safeJarName = jarFile.name.ifBlank { "midlet.jar" }
+    val stableJarId = remember(safeJarPath, safeJarName) {
+        runCatching { storage.buildJarId(safeJarName, safeJarPath) }
+            .getOrElse { safeJarName }
+    }
 
     var initError by remember(safeJarPath) { mutableStateOf<String?>(null) }
-
-    var session by remember(safeJarPath) {
-        val loadedResult = runCatching {
-            val loaded = storage.loadOrCreateSession(safeJarName, safeJarPath)
-            storage.saveSession(loaded, incrementLaunch = true)
-        }
-        loadedResult.onFailure { err ->
-            initError = err.localizedMessage ?: "Không thể khởi tạo phiên J2ME."
-        }
-        val fallback = loadedResult.getOrElse {
+    var session by remember(safeJarPath, stableJarId) {
+        mutableStateOf(
             J2meSavedSession(
-                jarId = storage.buildJarId(safeJarName, safeJarPath),
+                jarId = stableJarId,
                 jarName = safeJarName,
                 jarPath = safeJarPath,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
@@ -71,11 +68,28 @@ fun J2meEmulatorDialog(
                 appStateNotes = "",
                 rmsStores = emptyMap()
             )
-        }
-        mutableStateOf(fallback)
+        )
+    }
+    var noteDraft by remember(safeJarPath, stableJarId) { mutableStateOf("") }
+    var showDataPanel by remember(safeJarPath, stableJarId) { mutableStateOf(false) }
+    var lastKeyLog by remember(safeJarPath, stableJarId) {
+        mutableStateOf("Sẵn sàng nhận phím Nokia E72")
     }
 
-    val engine: J2meRuntimeEngine? = remember(safeJarPath, session.jarId) {
+    LaunchedEffect(safeJarPath, stableJarId) {
+        runCatching {
+            val loaded = storage.loadOrCreateSession(safeJarName, safeJarPath)
+            val saved = storage.saveSession(loaded, incrementLaunch = true)
+            session = saved
+            noteDraft = saved.appStateNotes
+            initError = null
+        }.onFailure { err ->
+            initError = err.localizedMessage ?: "Không thể khởi tạo phiên J2ME."
+            lastKeyLog = initError.orEmpty()
+        }
+    }
+
+    val engine: J2meRuntimeEngine? = remember(safeJarPath, stableJarId) {
         runCatching {
             J2meRuntimeEngine(
                 jarFile = jarFile,
@@ -85,16 +99,6 @@ fun J2meEmulatorDialog(
         }.onFailure { err ->
             initError = err.localizedMessage ?: "Không thể khởi tạo J2ME Runtime Engine."
         }.getOrNull()
-    }
-
-    var lastKeyLog by remember(session.jarId) {
-        mutableStateOf(initError ?: "Sẵn sàng nhận phím Nokia E72")
-    }
-    var noteDraft by remember(session.jarId) {
-        mutableStateOf(session.appStateNotes)
-    }
-    var showDataPanel by remember(session.jarId) {
-        mutableStateOf(false)
     }
 
     val latestSession by rememberUpdatedState(session)
@@ -219,15 +223,12 @@ fun J2meEmulatorDialog(
                             maxLines = 1
                         )
 
-                        val frameData: Pair<ImageBitmap, Float>? = remember(
-                            engine,
-                            engine?.screenBitmap,
-                            statusText
-                        ) {
-                            val bmp = runCatching { engine?.screenBitmap }.getOrNull()
-                            if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                        val activeBitmap = runCatching { engine?.screenBitmap }.getOrNull()
+                        val frameData: Pair<ImageBitmap, Float>? = remember(activeBitmap) {
+                            if (activeBitmap != null && !activeBitmap.isRecycled && activeBitmap.width > 0 && activeBitmap.height > 0) {
                                 runCatching {
-                                    bmp.asImageBitmap() to (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.25f, 4f)
+                                    activeBitmap.asImageBitmap() to (activeBitmap.width.toFloat() / activeBitmap.height.toFloat())
+                                        .coerceIn(0.25f, 4f)
                                 }.getOrNull()
                             } else {
                                 null
