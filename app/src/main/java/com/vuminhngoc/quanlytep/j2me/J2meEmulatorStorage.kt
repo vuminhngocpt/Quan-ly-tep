@@ -24,26 +24,33 @@ data class J2meSavedSession(
 class J2meEmulatorStorage(private val context: Context) {
 
     private val rootDir: File by lazy {
-        File(context.filesDir, "j2me_profiles").apply {
-            if (!exists()) mkdirs()
+        val base = context.filesDir ?: context.cacheDir
+        File(base, "j2me_profiles").apply {
+            runCatching { if (!exists()) mkdirs() }
         }
     }
 
     private fun ensureDir(dir: File): File {
-        if (!dir.exists()) {
-            dir.mkdirs()
+        runCatching {
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
         }
         return dir
     }
 
     fun buildJarId(jarName: String, jarPath: String): String {
         val raw = "${jarName.trim().lowercase(Locale.ROOT)}|${jarPath.trim()}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(24)
+        val digest = runCatching {
+            MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        }.getOrElse {
+            raw.toByteArray(Charsets.UTF_8)
+        }
+        return digest.joinToString("") { "%02x".format(it) }.take(24).ifBlank { "default_jar" }
     }
 
     fun profileDir(jarId: String): File =
-        ensureDir(File(rootDir, jarId))
+        ensureDir(File(rootDir, jarId.ifBlank { "default_jar" }))
 
     fun rmsDir(jarId: String): File =
         ensureDir(File(profileDir(jarId), "rms"))
@@ -60,20 +67,23 @@ class J2meEmulatorStorage(private val context: Context) {
         return "$cleaned.rms.json"
     }
 
-    private fun writeTextAtomic(targetFile: File, content: String) {
-        val parent = targetFile.parentFile ?: return
-        ensureDir(parent)
-        val tmpFile = File(parent, "${targetFile.name}.tmp")
-        tmpFile.writeText(content, Charsets.UTF_8)
-        if (targetFile.exists() && !targetFile.delete()) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
-            return
-        }
-        if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
-        }
+    private fun writeTextAtomic(targetFile: File, content: String): Boolean {
+        return runCatching {
+            val parent = targetFile.parentFile ?: return@runCatching false
+            ensureDir(parent)
+            val tmpFile = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
+            tmpFile.writeText(content, Charsets.UTF_8)
+            if (targetFile.exists() && !targetFile.delete()) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+                return@runCatching true
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun syncRmsStoreFile(jarId: String, storeName: String, records: List<String>) {
@@ -89,12 +99,13 @@ class J2meEmulatorStorage(private val context: Context) {
     }
 
     fun loadOrCreateSession(jarName: String, jarPath: String): J2meSavedSession {
-        val id = buildJarId(jarName, jarPath)
-        val file = sessionFile(id)
-        if (!file.exists()) {
+        val safeName = jarName.ifBlank { "midlet.jar" }
+        val id = buildJarId(safeName, jarPath)
+        val file = runCatching { sessionFile(id) }.getOrNull()
+        if (file == null || !file.exists() || !file.isFile) {
             return J2meSavedSession(
                 jarId = id,
-                jarName = jarName,
+                jarName = safeName,
                 jarPath = jarPath,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
                 launchCount = 0
@@ -104,13 +115,15 @@ class J2meEmulatorStorage(private val context: Context) {
             val obj = JSONObject(file.readText(Charsets.UTF_8))
             val rmsObj = obj.optJSONObject("rmsStores") ?: JSONObject()
             val rmsMap = mutableMapOf<String, List<String>>()
-            rmsObj.keys().forEach { storeName ->
+            val keys = rmsObj.keys()
+            while (keys.hasNext()) {
+                val storeName = keys.next()
                 val arr = rmsObj.optJSONArray(storeName) ?: JSONArray()
                 rmsMap[storeName] = List(arr.length()) { idx -> arr.optString(idx, "") }
             }
             J2meSavedSession(
                 jarId = obj.optString("jarId", id).ifBlank { id },
-                jarName = obj.optString("jarName", jarName).ifBlank { jarName },
+                jarName = obj.optString("jarName", safeName).ifBlank { safeName },
                 jarPath = obj.optString("jarPath", jarPath),
                 lastLaunchedEpochMs = obj.optLong("lastLaunchedEpochMs", 0L),
                 launchCount = obj.optInt("launchCount", 0).coerceAtLeast(0),
@@ -124,7 +137,7 @@ class J2meEmulatorStorage(private val context: Context) {
         }.getOrElse {
             J2meSavedSession(
                 jarId = id,
-                jarName = jarName,
+                jarName = safeName,
                 jarPath = jarPath,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
                 launchCount = 0
@@ -133,31 +146,35 @@ class J2meEmulatorStorage(private val context: Context) {
     }
 
     fun saveSession(session: J2meSavedSession, incrementLaunch: Boolean = false): J2meSavedSession {
-        val cleanId = session.jarId.ifBlank { buildJarId(session.jarName, session.jarPath) }
+        val safeName = session.jarName.ifBlank { "midlet.jar" }
+        val cleanId = session.jarId.ifBlank { buildJarId(safeName, session.jarPath) }
         val toSave = session.copy(
             jarId = cleanId,
+            jarName = safeName,
             lastLaunchedEpochMs = System.currentTimeMillis(),
             launchCount = if (incrementLaunch) session.launchCount + 1 else session.launchCount
         )
-        val json = JSONObject().apply {
-            put("jarId", toSave.jarId)
-            put("jarName", toSave.jarName)
-            put("jarPath", toSave.jarPath)
-            put("lastLaunchedEpochMs", toSave.lastLaunchedEpochMs)
-            put("launchCount", toSave.launchCount)
-            put("screenWidth", toSave.screenWidth)
-            put("screenHeight", toSave.screenHeight)
-            put("e72KeypadEnabled", toSave.e72KeypadEnabled)
-            put("e72CompactLayout", toSave.e72CompactLayout)
-            put("appStateNotes", toSave.appStateNotes)
+        runCatching {
+            val json = JSONObject().apply {
+                put("jarId", toSave.jarId)
+                put("jarName", toSave.jarName)
+                put("jarPath", toSave.jarPath)
+                put("lastLaunchedEpochMs", toSave.lastLaunchedEpochMs)
+                put("launchCount", toSave.launchCount)
+                put("screenWidth", toSave.screenWidth)
+                put("screenHeight", toSave.screenHeight)
+                put("e72KeypadEnabled", toSave.e72KeypadEnabled)
+                put("e72CompactLayout", toSave.e72CompactLayout)
+                put("appStateNotes", toSave.appStateNotes)
 
-            val rmsJson = JSONObject()
-            toSave.rmsStores.forEach { (storeName, records) ->
-                rmsJson.put(storeName, JSONArray(records))
+                val rmsJson = JSONObject()
+                toSave.rmsStores.forEach { (storeName, records) ->
+                    rmsJson.put(storeName, JSONArray(records))
+                }
+                put("rmsStores", rmsJson)
             }
-            put("rmsStores", rmsJson)
+            writeTextAtomic(sessionFile(toSave.jarId), json.toString(2))
         }
-        writeTextAtomic(sessionFile(toSave.jarId), json.toString(2))
         return toSave
     }
 
@@ -176,17 +193,20 @@ class J2meEmulatorStorage(private val context: Context) {
     }
 
     fun clearSavedData(jarId: String, jarName: String, jarPath: String): J2meSavedSession {
-        val cleanId = jarId.ifBlank { buildJarId(jarName, jarPath) }
-        val dir = File(rootDir, cleanId)
-        if (dir.exists()) {
-            dir.deleteRecursively()
+        val safeName = jarName.ifBlank { "midlet.jar" }
+        val cleanId = jarId.ifBlank { buildJarId(safeName, jarPath) }
+        runCatching {
+            val dir = File(rootDir, cleanId)
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+            ensureDir(dir)
+            ensureDir(File(dir, "rms"))
         }
-        ensureDir(dir)
-        ensureDir(File(dir, "rms"))
         return saveSession(
             J2meSavedSession(
                 jarId = cleanId,
-                jarName = jarName,
+                jarName = safeName,
                 jarPath = jarPath,
                 lastLaunchedEpochMs = System.currentTimeMillis(),
                 launchCount = 1
