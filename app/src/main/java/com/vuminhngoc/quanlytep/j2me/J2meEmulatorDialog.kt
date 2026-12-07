@@ -23,12 +23,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -57,27 +59,49 @@ fun J2meEmulatorDialog(
         )
     }
 
-    var lastKeyLog by remember { mutableStateOf("Sẵn sàng nhận phím Nokia E72") }
-    var noteDraft by remember(session.jarId) { mutableStateOf(session.appStateNotes) }
-    var showDataPanel by remember { mutableStateOf(false) }
+    var lastKeyLog by remember(session.jarId) {
+        mutableStateOf("Sẵn sàng nhận phím Nokia E72")
+    }
+    var noteDraft by remember(session.jarId) {
+        mutableStateOf(session.appStateNotes)
+    }
+    var showDataPanel by remember(session.jarId) {
+        mutableStateOf(false)
+    }
+
+    val latestSession by rememberUpdatedState(session)
+    val latestNoteDraft by rememberUpdatedState(noteDraft)
 
     val formattedTime = remember(session.lastLaunchedEpochMs) {
-        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-            .format(Date(session.lastLaunchedEpochMs))
+        if (session.lastLaunchedEpochMs <= 0L) {
+            "—"
+        } else {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                .format(Date(session.lastLaunchedEpochMs))
+        }
+    }
+
+    fun persistCurrentState() {
+        engine.stopAndPersist()
+        val updated = storage.saveSession(
+            latestSession.copy(appStateNotes = latestNoteDraft)
+        )
+        session = updated
     }
 
     DisposableEffect(engine) {
         engine.start()
         onDispose {
             engine.stopAndPersist()
-            session = storage.saveSession(session.copy(appStateNotes = noteDraft))
+            storage.saveSession(
+                latestSession.copy(appStateNotes = latestNoteDraft)
+            )
         }
     }
 
     Dialog(
         onDismissRequest = {
-            engine.stopAndPersist()
-            session = storage.saveSession(session.copy(appStateNotes = noteDraft))
+            persistCurrentState()
             onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -106,7 +130,8 @@ fun J2meEmulatorDialog(
                     Text(
                         text = "Lần mở #${session.launchCount} • Lưu: $formattedTime",
                         color = Color(0xFF9CA3AF),
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -126,8 +151,7 @@ fun J2meEmulatorDialog(
                     )
                     TextButton(
                         onClick = {
-                            engine.stopAndPersist()
-                            session = storage.saveSession(session.copy(appStateNotes = noteDraft))
+                            persistCurrentState()
                             onDismiss()
                         }
                     ) {
@@ -160,7 +184,7 @@ fun J2meEmulatorDialog(
                         )
 
                         val bmp = engine.screenBitmap
-                        if (bmp != null && !bmp.isRecycled) {
+                        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = "Màn hình giả lập Java ME",
@@ -177,9 +201,10 @@ fun J2meEmulatorDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Đang chuẩn bị khung hình MIDP...",
+                                    text = engine.runtimeStatus.ifBlank { "Đang chuẩn bị khung hình MIDP..." },
                                     color = Color(0xFF9CA3AF),
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -196,6 +221,9 @@ fun J2meEmulatorDialog(
                         )
                     }
                 } else {
+                    val totalRmsRecords = remember(session.rmsStores) {
+                        session.rmsStores.values.sumOf { it.size }
+                    }
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -204,7 +232,8 @@ fun J2meEmulatorDialog(
                             text = "Dữ liệu lưu trữ bền vững (${session.jarName})",
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            maxLines = 1
                         )
                         Text(
                             text = "Thư mục RMS: ${storage.rmsDir(session.jarId).absolutePath}",
@@ -212,7 +241,7 @@ fun J2meEmulatorDialog(
                             fontSize = 11.sp
                         )
                         Text(
-                            text = "Bản ghi RMS đã lưu: ${session.rmsStores.values.sumOf { it.size }} mục",
+                            text = "Bản ghi RMS đã lưu: $totalRmsRecords mục",
                             color = Color(0xFFFBBF24),
                             fontSize = 12.sp
                         )
@@ -226,10 +255,11 @@ fun J2meEmulatorDialog(
                             Button(
                                 onClick = {
                                     val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                                    val cleanNote = noteDraft.trim().take(30)
                                     session = storage.upsertRmsRecord(
                                         session = session.copy(appStateNotes = noteDraft),
                                         storeName = "default_rms",
-                                        recordValue = "save@$stamp:${noteDraft.take(30)}"
+                                        recordValue = "save@$stamp:$cleanNote"
                                     )
                                     lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
                                 }
