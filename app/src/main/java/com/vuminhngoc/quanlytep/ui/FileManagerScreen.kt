@@ -33,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,12 +43,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.components.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
 import com.vuminhngoc.quanlytep.viewmodel.ArchiveTaskKind
 import com.vuminhngoc.quanlytep.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @Composable
 fun FileManagerScreen(viewModel: FileManagerViewModel) {
@@ -62,7 +63,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
 
     DisposableEffect(lifecycleOwner, state.source) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_RESUME && !state.source.isNetwork) {
                 viewModel.refreshRealStorageMetadata(state.source)
             }
         }
@@ -193,6 +194,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                         else "Dán từ bộ nhớ tạm"
                                     )
                                 },
+                                enabled = state.clipboard != null,
                                 onClick = {
                                     showOverflowMenu = false
                                     viewModel.pasteClipboard()
@@ -208,7 +210,13 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Nén tệp / thư mục...") },
+                                text = {
+                                    Text(
+                                        if (state.selectedIds.isNotEmpty()) "Nén (${state.selectedIds.size} mục)..."
+                                        else "Nén tệp / thư mục..."
+                                    )
+                                },
+                                enabled = state.selectedIds.isNotEmpty(),
                                 onClick = { showOverflowMenu = false; viewModel.openCompressModal() }
                             )
                             HorizontalDivider()
@@ -527,7 +535,6 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                     }
                 }
 
-                // Tắt ngay khi operationProgress == null (bỏ AnimatedVisibility để không bị giữ/trễ khi hoàn tất)
                 val progress = state.operationProgress
                 if (progress != null) {
                     val clampedProgress = progress.coerceIn(0f, 1f)
@@ -850,7 +857,7 @@ private fun AutoScrollPingPongText(
             if (scrollState.isScrollInProgress) continue
 
             val target = if (forward) max else 0
-            val distance = kotlin.math.abs(target - scrollState.value).coerceAtLeast(1)
+            val distance = abs(target - scrollState.value).coerceAtLeast(1)
             val duration = (distance * msPerPixel).coerceIn(600, 10_000)
 
             scrollState.animateScrollTo(
