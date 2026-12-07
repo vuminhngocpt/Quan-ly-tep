@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
@@ -426,7 +427,7 @@ fun FileManagerScreen(viewModel: FileManagerViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
-                            androidx.compose.foundation.text.BasicTextField(
+                            BasicTextField(
                                 value = state.searchQuery,
                                 onValueChange = { viewModel.setSearchQuery(it) },
                                 singleLine = true,
@@ -838,12 +839,13 @@ private fun AutoScrollPingPongText(
     msPerPixel: Int = 24
 ) {
     val scrollState = rememberScrollState()
-    var forward by remember(text) { mutableStateOf(true) }
+    var forward by remember { mutableStateOf(true) }
 
-    LaunchedEffect(text, scrollState.maxValue) {
+    LaunchedEffect(scrollState.maxValue) {
         val max = scrollState.maxValue
         if (max <= 0) {
             scrollState.scrollTo(0)
+            forward = true
             return@LaunchedEffect
         }
 
