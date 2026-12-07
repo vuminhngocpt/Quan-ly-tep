@@ -134,11 +134,12 @@ class J2meRuntimeEngine(
     private fun findMethodInHierarchy(startClass: Class<*>, name: String, vararg paramTypes: Class<*>): Method? {
         var current: Class<*>? = startClass
         while (current != null) {
+            val cls = current
             val found = runCatching {
-                current.getDeclaredMethod(name, *paramTypes)
+                cls.getDeclaredMethod(name, *paramTypes)
             }.getOrNull()
             if (found != null) return found
-            current = current.superclass
+            current = cls.superclass
         }
         return null
     }
