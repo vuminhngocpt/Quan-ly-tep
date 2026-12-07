@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +106,11 @@ enum class NokiaE72Key(
     FN("Fn", null, -22),
     SHIFT("⇧", null, -23),
     SPACE("Space", null, ' '.code),
-    ENTER("↵", null, '\n'.code)
+    ENTER("↵", null, '\n'.code);
+
+    companion object {
+        val MODIFIER_KEYS: Set<NokiaE72Key> = setOf(SYM, CTRL, FN, SHIFT)
+    }
 }
 
 @Composable
@@ -118,6 +123,9 @@ fun NokiaE72KeypadOverlay(
     var fnActive by remember { mutableStateOf(false) }
     var shiftActive by remember { mutableStateOf(false) }
 
+    val latestOnKeyPress by rememberUpdatedState(onKeyPress)
+    val latestOnKeyRelease by rememberUpdatedState(onKeyRelease)
+
     val secondaryMode = symActive || fnActive
 
     val handleKeyDown: (NokiaE72Key, Boolean) -> Unit = { key, latchedSecondary ->
@@ -126,7 +134,7 @@ fun NokiaE72KeypadOverlay(
             NokiaE72Key.FN -> fnActive = !fnActive
             NokiaE72Key.SHIFT -> shiftActive = !shiftActive
             else -> {
-                onKeyPress(key, latchedSecondary)
+                latestOnKeyPress(key, latchedSecondary)
                 if (symActive) symActive = false
                 if (fnActive) fnActive = false
                 if (shiftActive) shiftActive = false
@@ -135,8 +143,8 @@ fun NokiaE72KeypadOverlay(
     }
 
     val handleKeyUp: (NokiaE72Key, Boolean) -> Unit = { key, latchedSecondary ->
-        if (key !in setOf(NokiaE72Key.SYM, NokiaE72Key.FN, NokiaE72Key.SHIFT)) {
-            onKeyRelease(key, latchedSecondary)
+        if (key !in NokiaE72Key.MODIFIER_KEYS) {
+            latestOnKeyRelease(key, latchedSecondary)
         }
     }
 
@@ -168,7 +176,9 @@ fun NokiaE72KeypadOverlay(
                         accentColor = Color(0xFF232A34),
                         onDown = handleKeyDown,
                         onUp = handleKeyUp,
-                        modifier = Modifier.weight(1f).height(34.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
                     )
                     E72KeyButton(
                         key = NokiaE72Key.SOFT_RIGHT,
@@ -176,7 +186,9 @@ fun NokiaE72KeypadOverlay(
                         accentColor = Color(0xFF232A34),
                         onDown = handleKeyDown,
                         onUp = handleKeyUp,
-                        modifier = Modifier.weight(1f).height(34.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
                     )
                 }
                 Row(
@@ -190,7 +202,9 @@ fun NokiaE72KeypadOverlay(
                         labelColor = Color(0xFF4ADE80),
                         onDown = handleKeyDown,
                         onUp = handleKeyUp,
-                        modifier = Modifier.weight(1f).height(34.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
                     )
                     E72KeyButton(
                         key = NokiaE72Key.END,
@@ -199,7 +213,9 @@ fun NokiaE72KeypadOverlay(
                         labelColor = Color(0xFFF87171),
                         onDown = handleKeyDown,
                         onUp = handleKeyUp,
-                        modifier = Modifier.weight(1f).height(34.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
                     )
                 }
             }
@@ -282,7 +298,9 @@ fun NokiaE72KeypadOverlay(
                     repeatable = true,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.fillMaxWidth().height(34.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
                 )
                 E72KeyButton(
                     key = NokiaE72Key.ENTER,
@@ -290,7 +308,9 @@ fun NokiaE72KeypadOverlay(
                     accentColor = Color(0xFF1E3A5F),
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.fillMaxWidth().height(34.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
                 )
             }
         }
@@ -310,14 +330,18 @@ fun NokiaE72KeypadOverlay(
                     upperCase = shiftActive,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.weight(1f).height(38.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
                 )
             }
         }
 
         // Hàng QWERTY 2: A S D F G H J K L
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(
@@ -330,7 +354,9 @@ fun NokiaE72KeypadOverlay(
                     upperCase = shiftActive,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.weight(1f).height(38.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
                 )
             }
         }
@@ -346,7 +372,9 @@ fun NokiaE72KeypadOverlay(
                 activeToggle = shiftActive,
                 onDown = handleKeyDown,
                 onUp = handleKeyUp,
-                modifier = Modifier.weight(1.2f).height(38.dp)
+                modifier = Modifier
+                    .weight(1.2f)
+                    .height(38.dp)
             )
             listOf(
                 NokiaE72Key.Z, NokiaE72Key.X, NokiaE72Key.C, NokiaE72Key.V,
@@ -358,7 +386,9 @@ fun NokiaE72KeypadOverlay(
                     upperCase = shiftActive,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.weight(1f).height(38.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
                 )
             }
             E72KeyButton(
@@ -367,7 +397,9 @@ fun NokiaE72KeypadOverlay(
                 activeToggle = symActive,
                 onDown = handleKeyDown,
                 onUp = handleKeyUp,
-                modifier = Modifier.weight(1.2f).height(38.dp)
+                modifier = Modifier
+                    .weight(1.2f)
+                    .height(38.dp)
             )
         }
 
@@ -382,7 +414,9 @@ fun NokiaE72KeypadOverlay(
                 activeToggle = fnActive,
                 onDown = handleKeyDown,
                 onUp = handleKeyUp,
-                modifier = Modifier.weight(1.2f).height(36.dp)
+                modifier = Modifier
+                    .weight(1.2f)
+                    .height(36.dp)
             )
             E72KeyButton(
                 key = NokiaE72Key.SPACE,
@@ -390,7 +424,9 @@ fun NokiaE72KeypadOverlay(
                 repeatable = true,
                 onDown = handleKeyDown,
                 onUp = handleKeyUp,
-                modifier = Modifier.weight(3.5f).height(36.dp)
+                modifier = Modifier
+                    .weight(3.5f)
+                    .height(36.dp)
             )
             listOf(NokiaE72Key.KEY_0, NokiaE72Key.KEY_STAR, NokiaE72Key.KEY_POUND).forEach { k ->
                 E72KeyButton(
@@ -398,7 +434,9 @@ fun NokiaE72KeypadOverlay(
                     secondaryMode = secondaryMode,
                     onDown = handleKeyDown,
                     onUp = handleKeyUp,
-                    modifier = Modifier.weight(1f).height(36.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
                 )
             }
         }
@@ -420,6 +458,8 @@ private fun E72KeyButton(
 ) {
     var pressed by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+    val latestOnDown by rememberUpdatedState(onDown)
+    val latestOnUp by rememberUpdatedState(onUp)
 
     val baseLabel = if (upperCase && key.primaryLabel.length == 1 && key.primaryLabel.first().isLetter()) {
         key.primaryLabel.uppercase(Locale.ROOT)
@@ -446,13 +486,16 @@ private fun E72KeyButton(
                 detectTapGestures(
                     onPress = {
                         val latchedSecondary = secondaryMode
+                        var downDispatched = false
                         pressed = true
-                        onDown(key, latchedSecondary)
+                        latestOnDown(key, latchedSecondary)
+                        downDispatched = true
+
                         val repeatJob = if (repeatable) {
                             coroutineScope.launch {
                                 delay(360L)
                                 while (pressed) {
-                                    onDown(key, latchedSecondary)
+                                    latestOnDown(key, latchedSecondary)
                                     delay(95L)
                                 }
                             }
@@ -464,7 +507,9 @@ private fun E72KeyButton(
                         } finally {
                             repeatJob?.cancel()
                             pressed = false
-                            onUp(key, latchedSecondary)
+                            if (downDispatched) {
+                                latestOnUp(key, latchedSecondary)
+                            }
                         }
                     }
                 )
