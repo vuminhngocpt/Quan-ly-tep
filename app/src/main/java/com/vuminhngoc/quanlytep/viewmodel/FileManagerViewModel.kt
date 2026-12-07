@@ -21,6 +21,7 @@ import com.vuminhngoc.quanlytep.data.RemoteSession
 import com.vuminhngoc.quanlytep.data.SeedDataRepository
 import com.vuminhngoc.quanlytep.data.SmbRemoteSession
 import com.vuminhngoc.quanlytep.model.*
+import kotlinx.coroutines.runBlocking
 import net.lingala.zip4j.ZipFile as Zip4jFile
 import net.lingala.zip4j.exception.ZipException
 import net.lingala.zip4j.model.FileHeader
@@ -65,6 +66,7 @@ private const val KEY_CONFIRM_DELETE = "confirm_delete"
 private const val KEY_USE_REAL_STORAGE = "use_real_device_storage"
 
 private const val ISO_SECTOR_SIZE = 2048
+private const val MAX_TEXT_READ_BYTES = 4L * 1024L * 1024L
 
 enum class ArchiveTaskKind {
     EXTRACT,
@@ -2257,17 +2259,26 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
     private fun readLocalTextUtf8(file: File): String? {
         if (!file.exists() || !file.isFile) return null
+        if (file.length() > MAX_TEXT_READ_BYTES) {
+            return "Tệp quá lớn (${formatSize(file.length())}) để hiển thị trực tiếp (giới hạn ${formatSize(MAX_TEXT_READ_BYTES)})."
+        }
         return runCatching {
             val rawBytes = BufferedInputStream(FileInputStream(file), 65536).use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(65536)
+                var totalRead = 0L
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
+                    totalRead += n
+                    if (totalRead > MAX_TEXT_READ_BYTES) {
+                        return@use null
+                    }
                     out.write(buf, 0, n)
                 }
                 out.toByteArray()
-            }
+            } ?: return "Tệp vượt quá giới hạn đọc văn bản (${formatSize(MAX_TEXT_READ_BYTES)})."
+
             if (AxmlDecoder.isBinaryAxml(rawBytes)) {
                 AxmlDecoder.decodeToXml(rawBytes)
                     ?: "Không thể giải mã cấu trúc AXML nhị phân của tệp này."
@@ -2974,7 +2985,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             Thread {
                 val result: Pair<Boolean, String> = runCatching {
-                    kotlinx.coroutines.runBlocking {
+                    runBlocking {
                         if (isTxt) {
                             val bytes = textBody.toByteArray(StandardCharsets.UTF_8)
                             session.openOutputStream(remoteTarget).use { out ->
@@ -3000,7 +3011,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     if (result.first && activeRemoteSession === session && uiState.source == src) {
                         Thread {
                             runCatching {
-                                val updated = kotlinx.coroutines.runBlocking {
+                                val updated = runBlocking {
                                     session.listDirectory(baseRemote.ifBlank { "/" }, showHidden)
                                 }
                                 mainHandler.post {
@@ -3318,7 +3329,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
 
             Thread {
                 val writeResult: Pair<Boolean, String> = runCatching {
-                    kotlinx.coroutines.runBlocking {
+                    runBlocking {
                         session.openOutputStream(remotePath).use { out ->
                             out.write(bytes)
                             out.flush()
@@ -3490,7 +3501,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 toastMessage = "$statusPrefix (0%)"
             )
 
-            Thread {
+            val worker = Thread {
                 beginArchiveTask(
                     kind = ArchiveTaskKind.EXTRACT,
                     displayName = archive.name,
@@ -3692,7 +3703,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         }
                     }
                 }
-            }.start()
+            }
+            activeArchiveThread = worker
+            worker.start()
             return
         }
 
@@ -3952,7 +3965,8 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         }
 
         if (isRealLocalSource()) {
-            val targetDir = File(uiState.currentPath())
+            val basePath = uiState.currentPath()
+            val targetDir = File(basePath)
             if (!targetDir.exists() || !targetDir.canWrite()) {
                 showToast("Không thể ghi tệp nén vào thư mục.")
                 return
@@ -3965,7 +3979,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 idx++
             }
             val outFile = File(targetDir, finalFileName)
-            val basePath = uiState.currentPath()
             val shortZipName = fitDisplayText(finalFileName, 22)
             val statusPrefix = "Nén $shortZipName"
             val targetSource = uiState.source
@@ -3989,7 +4002,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 toastMessage = "$statusPrefix (0%)"
             )
 
-            Thread {
+            val worker = Thread {
                 beginArchiveTask(
                     kind = ArchiveTaskKind.COMPRESS,
                     displayName = finalFileName,
@@ -4095,7 +4108,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         refreshRealStorageMetadata(targetSource)
                     }
                 }
-            }.start()
+            }
+            activeArchiveThread = worker
+            worker.start()
             return
         }
 
@@ -4131,7 +4146,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 toastMessage = "$statusPrefix (0%)"
             )
 
-            Thread {
+            val worker = Thread {
                 beginArchiveTask(
                     kind = ArchiveTaskKind.COMPRESS,
                     displayName = finalFileName,
@@ -4154,7 +4169,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 val created = try {
                     checkArchiveCancelled()
                     cacheRoot.mkdirs()
-                    kotlinx.coroutines.runBlocking {
+                    runBlocking {
                         data class RemoteItemSpec(
                             val node: FileNode,
                             val remotePath: String,
@@ -4360,7 +4375,9 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         toastMessage = fitDisplayText(msg, 76)
                     )
                 }
-            }.start()
+            }
+            activeArchiveThread = worker
+            worker.start()
             return
         }
 
@@ -4416,38 +4433,75 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private fun deleteItems(ids: List<String>) {
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
-        var failedCount = 0
+        val currentSource = uiState.source
+        val currentStack = uiState.folderStack
+        val currentBasePath = uiState.currentPath()
+        val rawItems = uiState.currentRawItems()
 
         if (isRealLocalSource()) {
-            val targets = uiState.currentRawItems().filter { it.id in idSet }
-            for (item in targets) {
-                val path = item.realFilePath ?: "${uiState.currentPath()}/${item.name}"
-                val file = File(path)
-                if (file.exists()) {
-                    val deleted = file.deleteRecursively()
-                    if (!deleted) failedCount++
+            val targets = rawItems.filter { it.id in idSet }
+            uiState = uiState.copy(
+                pendingDeleteIds = emptyList(),
+                selectedIds = emptySet(),
+                selectMode = false,
+                toastMessage = "Đang xóa ${ids.size} mục..."
+            )
+
+            Thread {
+                var failedCount = 0
+                val deletedIds = mutableSetOf<String>()
+                for (item in targets) {
+                    val path = item.realFilePath ?: "$currentBasePath/${item.name}"
+                    val file = File(path)
+                    if (!file.exists()) {
+                        deletedIds.add(item.id)
+                    } else {
+                        val deleted = runCatching { file.deleteRecursively() }.getOrDefault(false)
+                        if (deleted && !file.exists()) {
+                            deletedIds.add(item.id)
+                        } else {
+                            failedCount++
+                        }
+                    }
                 }
-            }
+
+                mainHandler.post {
+                    val latestList = getItemsAt(uiState.trees, currentSource, currentStack)
+                    val kept = latestList.filterNot { it.id in deletedIds }
+                    val nextTrees = if (latestList.isNotEmpty()) {
+                        replaceItemsAt(uiState.trees, currentSource, currentStack, kept)
+                    } else {
+                        uiState.trees
+                    }
+                    val msg = when {
+                        failedCount == 0 -> "Đã xóa ${ids.size} mục."
+                        failedCount < ids.size -> "Đã xóa ${ids.size - failedCount}/${ids.size} mục."
+                        else -> "Không xóa được tệp. Kiểm tra quyền bộ nhớ."
+                    }
+                    uiState = uiState.copy(
+                        trees = nextTrees,
+                        pendingDeleteIds = emptyList(),
+                        selectedIds = emptySet(),
+                        selectMode = false,
+                        toastMessage = msg
+                    )
+                    if (failedCount < ids.size) {
+                        refreshRealStorageMetadata(currentSource)
+                    }
+                }
+            }.start()
+            return
         }
 
-        val kept = uiState.currentRawItems().filterNot { it.id in idSet }
-        val nextTrees = replaceItemsAt(uiState.trees, uiState.source, uiState.folderStack, kept)
-        val msg = when {
-            failedCount == 0 -> "Đã xóa ${ids.size} mục."
-            failedCount < ids.size -> "Đã xóa ${ids.size - failedCount}/${ids.size} mục."
-            else -> "Không xóa được tệp. Kiểm tra quyền bộ nhớ."
-        }
-
+        val kept = rawItems.filterNot { it.id in idSet }
+        val nextTrees = replaceItemsAt(uiState.trees, currentSource, currentStack, kept)
         uiState = uiState.copy(
             trees = nextTrees,
             pendingDeleteIds = emptyList(),
             selectedIds = emptySet(),
             selectMode = false,
-            toastMessage = msg
+            toastMessage = "Đã xóa ${ids.size} mục."
         )
-        if (isRealLocalSource() && failedCount < ids.size) {
-            refreshRealStorageMetadata(uiState.source)
-        }
     }
 
     fun setShowAllSources(show: Boolean) {
@@ -4472,7 +4526,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         val showHidden = uiState.settings.showHidden
         Thread {
             runCatching {
-                kotlinx.coroutines.runBlocking {
+                runBlocking {
                     session.listDirectory(remotePath, showHidden)
                 }
             }.onSuccess { nodes ->
@@ -4592,7 +4646,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             }
 
             val remoteNodes = runCatching {
-                kotlinx.coroutines.runBlocking {
+                runBlocking {
                     session.listDirectory(finalPath, showHidden)
                 }
             }.getOrElse { err ->
