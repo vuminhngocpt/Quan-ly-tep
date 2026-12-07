@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vuminhngoc.quanlytep.model.*
 import com.vuminhngoc.quanlytep.ui.components.*
 import com.vuminhngoc.quanlytep.ui.theme.LocalExtendedColors
@@ -839,13 +839,12 @@ private fun AutoScrollPingPongText(
     msPerPixel: Int = 24
 ) {
     val scrollState = rememberScrollState()
-    var forward by remember { mutableStateOf(true) }
+    var forward by remember(text) { mutableStateOf(true) }
 
-    LaunchedEffect(scrollState.maxValue) {
+    LaunchedEffect(text, scrollState.maxValue) {
         val max = scrollState.maxValue
         if (max <= 0) {
             scrollState.scrollTo(0)
-            forward = true
             return@LaunchedEffect
         }
 
