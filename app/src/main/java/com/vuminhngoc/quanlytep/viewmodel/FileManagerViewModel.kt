@@ -309,6 +309,7 @@ data class FileManagerUiState(
     val activeArchiveTaskName: String? = null,
     val showCancelArchiveDialog: Boolean = false,
     val longPressTarget: FileNode? = null,
+    val j2meEmulatorTarget: FileNode? = null,
     val showAllSourcesModal: Boolean = false,
     val createModalKind: String? = null,
     val infoModalTarget: FileNode? = null,
@@ -443,6 +444,27 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     private var activeArchiveOutputFile: File? = null
     @Volatile
     private var activeArchiveTempDir: File? = null
+
+    fun openJavaEmulator(item: FileNode) {
+        if (!item.name.endsWith(".jar", ignoreCase = true)) {
+            showToast("Chỉ hỗ trợ giả lập Java cho tệp .jar.")
+            return
+        }
+        val resolved = resolveTargetFileForItem(item)
+        val finalPath = if (resolved.exists()) {
+            resolved.absolutePath
+        } else {
+            item.realFilePath?.takeIf { it.isNotBlank() } ?: resolved.absolutePath
+        }
+        uiState = uiState.copy(
+            longPressTarget = null,
+            j2meEmulatorTarget = item.copy(realFilePath = finalPath)
+        )
+    }
+
+    fun closeJavaEmulator() {
+        uiState = uiState.copy(j2meEmulatorTarget = null)
+    }
 
     internal fun beginArchiveTask(
         kind: ArchiveTaskKind,
@@ -4627,6 +4649,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             source = keptSource,
             storageMeta = SeedDataRepository.defaultMetadataMap(appContext),
             settings = keptSettings,
+            j2meEmulatorTarget = null,
             toastMessage = "Đã khôi phục dữ liệu mẫu."
         )
     }
