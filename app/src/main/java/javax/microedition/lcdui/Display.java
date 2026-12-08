@@ -1,6 +1,8 @@
 package javax.microedition.lcdui;
 
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Paint;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import javax.microedition.midlet.MIDlet;
@@ -20,6 +22,14 @@ public class Display {
     }
 
     public static synchronized Display getDisplay(MIDlet m) {
+        if (m == null) {
+            if (activeDisplay != null) {
+                return activeDisplay;
+            }
+            Display fallback = new Display(null);
+            activeDisplay = fallback;
+            return fallback;
+        }
         Display existing = INSTANCES.get(m);
         if (existing == null) {
             existing = new Display(m);
@@ -43,18 +53,37 @@ public class Display {
             this.screenHeight = height;
             if (current != null) {
                 current.setSize(width, height);
+                if (current instanceof Canvas) {
+                    ((Canvas) current).setScreenSize(width, height);
+                }
             }
         }
     }
 
     public void setCurrent(Displayable nextDisplayable) {
+        Displayable previous = this.current;
         this.current = nextDisplayable;
         activeDisplay = this;
+
+        if (previous != null && previous != nextDisplayable && previous instanceof Canvas) {
+            try {
+                ((Canvas) previous).hideNotify();
+            } catch (Throwable ignored) {
+            }
+        }
+
         if (nextDisplayable != null) {
             nextDisplayable.setSize(screenWidth, screenHeight);
             if (nextDisplayable instanceof Canvas) {
-                ((Canvas) nextDisplayable).showNotify();
-                renderDisplayable((Canvas) nextDisplayable);
+                Canvas canvas = (Canvas) nextDisplayable;
+                canvas.setScreenSize(screenWidth, screenHeight);
+                try {
+                    canvas.showNotify();
+                } catch (Throwable ignored) {
+                }
+                renderDisplayable(canvas);
+            } else {
+                renderDisplayable(nextDisplayable);
             }
         }
     }
@@ -73,6 +102,47 @@ public class Display {
         }).start();
     }
 
+    public void renderDisplayable(Displayable displayable) {
+        if (displayable == null) return;
+        if (displayable instanceof Canvas) {
+            renderDisplayable((Canvas) displayable);
+            return;
+        }
+
+        Consumer<Bitmap> sink = frameSink;
+        if (sink == null) return;
+
+        int w = Math.max(240, Math.min(1280, displayable.getWidth() > 0 ? displayable.getWidth() : screenWidth));
+        int h = Math.max(320, Math.min(1280, displayable.getHeight() > 0 ? displayable.getHeight() : screenHeight));
+
+        Bitmap bmp = null;
+        try {
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas androidCanvas = new android.graphics.Canvas(bmp);
+            androidCanvas.drawColor(Color.BLACK);
+
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(16f);
+
+            String title = displayable.getTitle();
+            String label = (title != null && !title.isEmpty())
+                    ? title
+                    : displayable.getClass().getSimpleName();
+            androidCanvas.drawText(label, 16f, 36f, paint);
+
+            sink.accept(bmp);
+        } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                try {
+                    bmp.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     public void renderDisplayable(Canvas canvas) {
         Consumer<Bitmap> sink = frameSink;
         if (sink == null || canvas == null) return;
@@ -80,16 +150,23 @@ public class Display {
         int w = Math.max(240, Math.min(1280, canvas.getWidth() > 0 ? canvas.getWidth() : screenWidth));
         int h = Math.max(320, Math.min(1280, canvas.getHeight() > 0 ? canvas.getHeight() : screenHeight));
 
+        Bitmap bmp = null;
         try {
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             android.graphics.Canvas androidCanvas = new android.graphics.Canvas(bmp);
+            androidCanvas.drawColor(Color.BLACK);
+
             Graphics g = new Graphics(androidCanvas);
             canvas.paint(g);
             sink.accept(bmp);
-            if (!bmp.isRecycled()) {
-                bmp.recycle();
-            }
         } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                try {
+                    bmp.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 }
