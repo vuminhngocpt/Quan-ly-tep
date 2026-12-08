@@ -3,16 +3,19 @@ package javax.microedition.lcdui;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.util.Log;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import javax.microedition.midlet.MIDlet;
 
 public class Display {
+    private static final String TAG = "J2meDisplay";
     private static final WeakHashMap<MIDlet, Display> INSTANCES = new WeakHashMap<>();
     private static volatile Display activeDisplay;
     private static volatile Consumer<Bitmap> frameSink;
 
     private final MIDlet midlet;
+    private final Object displayLock = new Object();
     private Displayable current;
     private int screenWidth = 240;
     private int screenHeight = 320;
@@ -48,7 +51,9 @@ public class Display {
     }
 
     public void configureScreenSize(int width, int height) {
-        if (width > 0 && height > 0) {
+        if (width <= 0 || height <= 0) return;
+        Displayable targetToRender = null;
+        synchronized (displayLock) {
             this.screenWidth = width;
             this.screenHeight = height;
             if (current != null) {
@@ -56,30 +61,43 @@ public class Display {
                 if (current instanceof Canvas) {
                     ((Canvas) current).setScreenSize(width, height);
                 }
+                targetToRender = current;
             }
+        }
+        if (targetToRender != null) {
+            renderDisplayable(targetToRender);
         }
     }
 
     public void setCurrent(Displayable nextDisplayable) {
-        Displayable previous = this.current;
-        this.current = nextDisplayable;
-        activeDisplay = this;
+        Displayable previous;
+        int w;
+        int h;
+        synchronized (displayLock) {
+            previous = this.current;
+            this.current = nextDisplayable;
+            activeDisplay = this;
+            w = this.screenWidth;
+            h = this.screenHeight;
+        }
 
         if (previous != null && previous != nextDisplayable && previous instanceof Canvas) {
             try {
                 ((Canvas) previous).hideNotify();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "hideNotify failed", t);
             }
         }
 
         if (nextDisplayable != null) {
-            nextDisplayable.setSize(screenWidth, screenHeight);
+            nextDisplayable.setSize(w, h);
             if (nextDisplayable instanceof Canvas) {
                 Canvas canvas = (Canvas) nextDisplayable;
-                canvas.setScreenSize(screenWidth, screenHeight);
+                canvas.setScreenSize(w, h);
                 try {
                     canvas.showNotify();
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    Log.w(TAG, "showNotify failed", t);
                 }
                 renderDisplayable(canvas);
             } else {
@@ -88,8 +106,18 @@ public class Display {
         }
     }
 
+    public void setCurrent(Alert alert, Displayable nextDisplayable) {
+        if (alert != null) {
+            setCurrent(alert);
+        } else if (nextDisplayable != null) {
+            setCurrent(nextDisplayable);
+        }
+    }
+
     public Displayable getCurrent() {
-        return current;
+        synchronized (displayLock) {
+            return current;
+        }
     }
 
     public void callSerially(Runnable r) {
@@ -97,9 +125,10 @@ public class Display {
         new Thread(() -> {
             try {
                 r.run();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.e(TAG, "callSerially task failed", t);
             }
-        }).start();
+        }, "J2meSerialCall").start();
     }
 
     public void renderDisplayable(Displayable displayable) {
@@ -112,8 +141,15 @@ public class Display {
         Consumer<Bitmap> sink = frameSink;
         if (sink == null) return;
 
-        int w = Math.max(240, Math.min(1280, displayable.getWidth() > 0 ? displayable.getWidth() : screenWidth));
-        int h = Math.max(320, Math.min(1280, displayable.getHeight() > 0 ? displayable.getHeight() : screenHeight));
+        int fallbackW;
+        int fallbackH;
+        synchronized (displayLock) {
+            fallbackW = screenWidth;
+            fallbackH = screenHeight;
+        }
+
+        int w = Math.max(240, Math.min(1280, displayable.getWidth() > 0 ? displayable.getWidth() : fallbackW));
+        int h = Math.max(320, Math.min(1280, displayable.getHeight() > 0 ? displayable.getHeight() : fallbackH));
 
         Bitmap bmp = null;
         try {
@@ -132,7 +168,8 @@ public class Display {
             androidCanvas.drawText(label, 16f, 36f, paint);
 
             sink.accept(bmp);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "renderDisplayable(Displayable) failed for " + displayable.getClass().getName(), t);
         } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
@@ -147,8 +184,15 @@ public class Display {
         Consumer<Bitmap> sink = frameSink;
         if (sink == null || canvas == null) return;
 
-        int w = Math.max(240, Math.min(1280, canvas.getWidth() > 0 ? canvas.getWidth() : screenWidth));
-        int h = Math.max(320, Math.min(1280, canvas.getHeight() > 0 ? canvas.getHeight() : screenHeight));
+        int fallbackW;
+        int fallbackH;
+        synchronized (displayLock) {
+            fallbackW = screenWidth;
+            fallbackH = screenHeight;
+        }
+
+        int w = Math.max(240, Math.min(1280, canvas.getWidth() > 0 ? canvas.getWidth() : fallbackW));
+        int h = Math.max(320, Math.min(1280, canvas.getHeight() > 0 ? canvas.getHeight() : fallbackH));
 
         Bitmap bmp = null;
         try {
@@ -159,7 +203,8 @@ public class Display {
             Graphics g = new Graphics(androidCanvas);
             canvas.paint(g);
             sink.accept(bmp);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "renderDisplayable(Canvas) failed for " + canvas.getClass().getName(), t);
         } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
