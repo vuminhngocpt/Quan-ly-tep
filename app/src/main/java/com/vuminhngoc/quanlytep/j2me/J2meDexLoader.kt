@@ -2,10 +2,13 @@ package com.vuminhngoc.quanlytep.j2me
 
 import dalvik.system.DexClassLoader
 import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.InvocationTargetException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.jar.JarEntry
 import java.util.jar.JarFile
+import java.util.jar.JarOutputStream
 
 data class MidletManifestInfo(
     val name: String,
@@ -123,6 +126,7 @@ object J2meDexLoader {
                         }
                     }
                     convertJarToDexArchive(jarFile, dexZipFile)
+                    ensureJarResourcesIncluded(jarFile, dexZipFile)
                     if (dexZipFile.exists() && dexZipFile.length() > 0L) {
                         runCatching {
                             stampFile.writeText(fingerprint, Charsets.UTF_8)
@@ -151,10 +155,9 @@ object J2meDexLoader {
             val ctor = midletClass.getDeclaredConstructor().apply {
                 isAccessible = true
             }
-            val instance = ctor.newInstance()
-                ?: return Result.failure(
-                    IllegalStateException("Không khởi tạo được đối tượng MIDlet (${manifest.mainClassName})")
-                )
+            val instance = runCatching { ctor.newInstance() }
+                .getOrElse { rawErr -> throw unwrapThrowable(rawErr) }
+
             Result.success(instance)
         } catch (t: Throwable) {
             val root = unwrapThrowable(t)
@@ -162,6 +165,82 @@ object J2meDexLoader {
             Result.failure(
                 RuntimeException("Lỗi nạp MIDlet (${root.javaClass.simpleName}): $detail", root)
             )
+        }
+    }
+
+    /**
+     * Đảm bảo các tài nguyên không phải .class từ JAR gốc có mặt trong tệp outputDexJar
+     * để getResourceAsStream() của MIDlet tìm thấy tài nguyên (dữ liệu lịch, ảnh, v.v.).
+     */
+    private fun ensureJarResourcesIncluded(sourceJar: File, targetDexJar: File) {
+        if (!sourceJar.exists() || !targetDexJar.exists()) return
+        val tempMerged = File(
+            targetDexJar.parentFile ?: return,
+            "merged_${System.nanoTime()}_${targetDexJar.name}"
+        )
+        try {
+            val existingNames = HashSet<String>()
+            JarFile(targetDexJar).use { existing ->
+                val entries = existing.entries()
+                while (entries.hasMoreElements()) {
+                    existingNames.add(entries.nextElement().name)
+                }
+            }
+
+            JarOutputStream(FileOutputStream(tempMerged)).use { jos ->
+                val buf = ByteArray(8192)
+                JarFile(targetDexJar).use { existing ->
+                    val entries = existing.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        jos.putNextEntry(JarEntry(entry.name))
+                        if (!entry.isDirectory) {
+                            existing.getInputStream(entry).use { input ->
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    jos.write(buf, 0, read)
+                                }
+                            }
+                        }
+                        jos.closeEntry()
+                    }
+                }
+
+                JarFile(sourceJar).use { src ->
+                    val entries = src.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.name.endsWith(".class", ignoreCase = true)) continue
+                        if (existingNames.contains(entry.name)) continue
+                        existingNames.add(entry.name)
+                        jos.putNextEntry(JarEntry(entry.name))
+                        if (!entry.isDirectory) {
+                            src.getInputStream(entry).use { input ->
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    jos.write(buf, 0, read)
+                                }
+                            }
+                        }
+                        jos.closeEntry()
+                    }
+                }
+            }
+
+            targetDexJar.setWritable(true)
+            if (targetDexJar.exists()) {
+                targetDexJar.delete()
+            }
+            if (!tempMerged.renameTo(targetDexJar)) {
+                tempMerged.copyTo(targetDexJar, overwrite = true)
+                tempMerged.delete()
+            }
+        } catch (_: Throwable) {
+            if (tempMerged.exists()) {
+                runCatching { tempMerged.delete() }
+            }
         }
     }
 
