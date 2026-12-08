@@ -26,6 +26,7 @@ public abstract class Canvas extends Displayable {
 
     private int width = 240;
     private int height = 320;
+    private boolean fullScreenMode = false;
 
     protected Canvas() {
         super();
@@ -42,6 +43,35 @@ public abstract class Canvas extends Displayable {
     public void setScreenSize(int width, int height) {
         if (width > 0) this.width = width;
         if (height > 0) this.height = height;
+    }
+
+    public void setFullScreenMode(boolean mode) {
+        if (this.fullScreenMode == mode) return;
+        this.fullScreenMode = mode;
+        Display display = Display.getActiveDisplay();
+        if (display != null && display.getCurrent() == this) {
+            display.renderDisplayable(this);
+        }
+    }
+
+    public boolean isFullScreenMode() {
+        return fullScreenMode;
+    }
+
+    public boolean hasPointerEvents() {
+        return true;
+    }
+
+    public boolean hasPointerMotionEvents() {
+        return true;
+    }
+
+    public boolean hasRepeatEvents() {
+        return true;
+    }
+
+    public boolean isDoubleBuffered() {
+        return true;
     }
 
     public int getGameAction(int keyCode) {
