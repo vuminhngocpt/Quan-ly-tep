@@ -2,6 +2,7 @@ package javax.microedition.lcdui;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -37,14 +38,15 @@ public class Graphics {
         this.canvas = canvas;
         this.paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         this.paint.setTextSize(14f);
-        this.clipWidth = canvas != null ? canvas.getWidth() : 240;
-        this.clipHeight = canvas != null ? canvas.getHeight() : 320;
+        this.clipWidth = (canvas != null && canvas.getWidth() > 0) ? canvas.getWidth() : 240;
+        this.clipHeight = (canvas != null && canvas.getHeight() > 0) ? canvas.getHeight() : 320;
         this.baseSaveCount = canvas != null ? canvas.save() : 0;
         setColor(0x00000000);
+        setStrokeStyle(SOLID);
     }
 
     public Graphics(Bitmap bitmap) {
-        this(new Canvas(bitmap));
+        this(bitmap != null && !bitmap.isRecycled() ? new Canvas(bitmap) : null);
     }
 
     public Canvas getAndroidCanvas() {
@@ -82,7 +84,12 @@ public class Graphics {
     }
 
     public void setStrokeStyle(int style) {
-        this.strokeStyle = style;
+        this.strokeStyle = (style == DOTTED) ? DOTTED : SOLID;
+        if (this.strokeStyle == DOTTED) {
+            paint.setPathEffect(new DashPathEffect(new float[]{4f, 4f}, 0f));
+        } else {
+            paint.setPathEffect(null);
+        }
     }
 
     public int getStrokeStyle() {
@@ -151,41 +158,49 @@ public class Graphics {
     }
 
     public void drawLine(int x1, int y1, int x2, int y2) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawLine(x1, y1, x2, y2, paint);
     }
 
     public void drawRect(int x, int y, int width, int height) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawRect(x, y, x + width, y + height, paint);
     }
 
     public void fillRect(int x, int y, int width, int height) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.FILL);
         canvas.drawRect(x, y, x + width, y + height, paint);
     }
 
     public void drawRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawRoundRect(new RectF(x, y, x + width, y + height), arcWidth / 2f, arcHeight / 2f, paint);
     }
 
     public void fillRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.FILL);
         canvas.drawRoundRect(new RectF(x, y, x + width, y + height), arcWidth / 2f, arcHeight / 2f, paint);
     }
 
     public void drawArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, false, paint);
     }
 
     public void fillArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.FILL);
         canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, true, paint);
     }
 
     public void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3) {
+        if (canvas == null) return;
         paint.setStyle(Paint.Style.FILL);
         Path path = new Path();
         path.moveTo(x1, y1);
@@ -196,7 +211,7 @@ public class Graphics {
     }
 
     public void drawString(String str, int x, int y, int anchor) {
-        if (str == null) return;
+        if (canvas == null || str == null) return;
         paint.setStyle(Paint.Style.FILL);
         float drawX = x;
         float drawY = y;
@@ -243,7 +258,8 @@ public class Graphics {
     }
 
     public void drawImage(Bitmap img, int x, int y, int anchor) {
-        if (img == null || img.isRecycled()) return;
+        if (canvas == null || img == null || img.isRecycled()) return;
+        paint.setStyle(Paint.Style.FILL);
         float drawX = x;
         float drawY = y;
         if ((anchor & RIGHT) != 0) {
@@ -261,8 +277,9 @@ public class Graphics {
 
     public void drawRegion(Image src, int xSrc, int ySrc, int width, int height,
                            int transform, int xDest, int yDest, int anchor) {
-        if (src == null || src.getBitmap() == null || width <= 0 || height <= 0) return;
+        if (canvas == null || src == null || src.getBitmap() == null || width <= 0 || height <= 0) return;
         Bitmap bmp = src.getBitmap();
+        if (bmp.isRecycled()) return;
         int safeX = Math.max(0, Math.min(xSrc, bmp.getWidth()));
         int safeY = Math.max(0, Math.min(ySrc, bmp.getHeight()));
         int safeW = Math.max(1, Math.min(width, bmp.getWidth() - safeX));
@@ -275,6 +292,7 @@ public class Graphics {
         if ((anchor & BOTTOM) != 0) drawY -= safeH;
         else if ((anchor & VCENTER) != 0) drawY -= safeH / 2;
 
+        paint.setStyle(Paint.Style.FILL);
         Rect srcRect = new Rect(safeX, safeY, safeX + safeW, safeY + safeH);
         Rect dstRect = new Rect(drawX, drawY, drawX + safeW, drawY + safeH);
         canvas.drawBitmap(bmp, srcRect, dstRect, paint);
@@ -282,10 +300,28 @@ public class Graphics {
 
     public void drawRGB(int[] rgbData, int offset, int scanlength, int x, int y,
                         int width, int height, boolean processAlpha) {
-        if (rgbData == null || width <= 0 || height <= 0) return;
-        if (offset < 0 || offset + (height - 1) * scanlength + width > rgbData.length) return;
-        Bitmap bmp = Bitmap.createBitmap(rgbData, offset, scanlength, width, height,
-                processAlpha ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565);
-        canvas.drawBitmap(bmp, x, y, paint);
+        if (canvas == null || rgbData == null || width <= 0 || height <= 0 || scanlength <= 0) return;
+        if (offset < 0 || offset + (long) (height - 1) * scanlength + width > rgbData.length) return;
+        Bitmap bmp = null;
+        try {
+            bmp = Bitmap.createBitmap(
+                    rgbData,
+                    offset,
+                    scanlength,
+                    width,
+                    height,
+                    processAlpha ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565
+            );
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawBitmap(bmp, x, y, paint);
+        } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                try {
+                    bmp.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 }
