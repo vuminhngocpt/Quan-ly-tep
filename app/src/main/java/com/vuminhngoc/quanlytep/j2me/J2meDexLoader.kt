@@ -18,7 +18,7 @@ object J2meDexLoader {
     private val conversionLocks = ConcurrentHashMap<String, Any>()
 
     fun parseManifest(jarFile: File): MidletManifestInfo? {
-        if (!jarFile.exists() || !jarFile.isFile) return null
+        if (!jarFile.exists() || !jarFile.isFile || jarFile.length() <= 0L) return null
         return try {
             JarFile(jarFile).use { jar ->
                 val attrs = jar.manifest?.mainAttributes ?: return null
@@ -73,6 +73,11 @@ object J2meDexLoader {
                     IllegalArgumentException("Không tìm thấy tệp JAR: ${jarFile.absolutePath}")
                 )
             }
+            if (jarFile.length() <= 0L) {
+                return Result.failure(
+                    IllegalArgumentException("Tệp JAR rỗng: ${jarFile.name}")
+                )
+            }
 
             val manifest = parseManifest(jarFile)
                 ?: return Result.failure(
@@ -80,10 +85,16 @@ object J2meDexLoader {
                 )
 
             val dexOutDir = File(profileDir, "dex_cache").apply {
-                runCatching { if (!exists()) mkdirs() }
+                if (!exists() && !mkdirs() && !exists()) {
+                    return Result.failure(
+                        IllegalStateException("Không thể tạo thư mục bộ nhớ đệm DEX: $absolutePath")
+                    )
+                }
             }
             val optDir = File(dexOutDir, "opt").apply {
-                runCatching { if (!exists()) mkdirs() }
+                if (!exists()) {
+                    runCatching { mkdirs() }
+                }
             }
 
             val jarKey = sha256Short(jarFile.absolutePath)
@@ -103,18 +114,23 @@ object J2meDexLoader {
 
                 if (!isCacheValid) {
                     runCatching {
-                        dexZipFile.setWritable(true)
                         if (dexZipFile.exists()) {
+                            dexZipFile.setWritable(true)
                             dexZipFile.delete()
+                        }
+                        if (stampFile.exists()) {
+                            stampFile.delete()
                         }
                     }
                     convertJarToDexArchive(jarFile, dexZipFile)
-                    runCatching {
-                        stampFile.writeText(fingerprint, Charsets.UTF_8)
+                    if (dexZipFile.exists() && dexZipFile.length() > 0L) {
+                        runCatching {
+                            stampFile.writeText(fingerprint, Charsets.UTF_8)
+                        }
                     }
                 }
 
-                // Android 14+ yêu cầu tệp dex phải ở chế độ chỉ đọc (read-only)
+                // Android 14+ yêu cầu tệp dex phải ở chế độ chỉ đọc (read-only) khi nạp
                 runCatching { dexZipFile.setReadOnly() }
             }
 
@@ -141,17 +157,22 @@ object J2meDexLoader {
                 )
             Result.success(instance)
         } catch (t: Throwable) {
-            Result.failure(unwrapThrowable(t))
+            val root = unwrapThrowable(t)
+            val detail = root.localizedMessage ?: root.message ?: root.javaClass.simpleName
+            Result.failure(
+                RuntimeException("Lỗi nạp MIDlet (${root.javaClass.simpleName}): $detail", root)
+            )
         }
     }
 
     private fun convertJarToDexArchive(inputJar: File, outputDexJar: File) {
         val parentDir = outputDexJar.parentFile
             ?: throw IllegalStateException("Thư mục đầu ra DEX không hợp lệ")
-        if (!parentDir.exists()) {
-            parentDir.mkdirs()
+        if (!parentDir.exists() && !parentDir.mkdirs() && !parentDir.exists()) {
+            throw IllegalStateException("Không thể tạo thư mục đầu ra DEX: ${parentDir.absolutePath}")
         }
-        val tempOutput = File(parentDir, "${outputDexJar.name}.${System.nanoTime()}.tmp")
+
+        val tempOutput = File(parentDir, "tmp_${System.nanoTime()}_${outputDexJar.name}")
         if (tempOutput.exists()) {
             runCatching { tempOutput.delete() }
         }
@@ -167,7 +188,7 @@ object J2meDexLoader {
             )
             mainMethod.invoke(null, args as Any)
 
-            if (!tempOutput.exists() || tempOutput.length() == 0L) {
+            if (!tempOutput.exists() || tempOutput.length() <= 0L) {
                 throw RuntimeException("Chuyển đổi DEX thất bại cho ${inputJar.name}")
             }
 
@@ -177,15 +198,22 @@ object J2meDexLoader {
                     outputDexJar.delete()
                 }
             }
+
             if (!tempOutput.renameTo(outputDexJar)) {
                 tempOutput.copyTo(outputDexJar, overwrite = true)
-                tempOutput.delete()
+                runCatching { tempOutput.delete() }
+            }
+
+            if (!outputDexJar.exists() || outputDexJar.length() <= 0L) {
+                throw RuntimeException("Không ghi được tệp DEX cuối cùng: ${outputDexJar.absolutePath}")
             }
         } catch (t: Throwable) {
             if (tempOutput.exists()) {
                 runCatching { tempOutput.delete() }
             }
-            throw unwrapThrowable(t)
+            val root = unwrapThrowable(t)
+            val detail = root.localizedMessage ?: root.message ?: root.javaClass.simpleName
+            throw RuntimeException("Lỗi dx (${root.javaClass.simpleName}): $detail", root)
         }
     }
 }
