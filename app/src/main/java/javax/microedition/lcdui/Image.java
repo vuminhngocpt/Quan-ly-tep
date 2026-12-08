@@ -164,6 +164,10 @@ public class Image {
         return bitmap;
     }
 
+    public Bitmap getBitmap() {
+        return bitmap;
+    }
+
     private static byte[] readAllBytes(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
