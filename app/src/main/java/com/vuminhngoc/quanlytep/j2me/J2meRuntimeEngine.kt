@@ -127,7 +127,7 @@ class J2meRuntimeEngine(
         isStopping.set(false)
         hasReceivedMidletFrame = false
 
-        Thread {
+        Thread({
             runCatching {
                 if (isStopping.get()) return@runCatching
                 val rmsFolder = storage.rmsDir(session.jarId)
@@ -235,25 +235,62 @@ class J2meRuntimeEngine(
                     runtimeStatus = "Lỗi máy ảo J2ME (${rootErr.javaClass.simpleName}): $msg"
                 }
             }
-        }.start()
+        }, "J2meRuntimeThread").apply {
+            uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, throwable ->
+                val rootErr = unwrapThrowable(throwable)
+                val msg = rootErr.localizedMessage
+                    ?: rootErr.message
+                    ?: rootErr.javaClass.simpleName
+                postUi {
+                    if (!isStopping.get()) {
+                        runtimeStatus = "Lỗi luồng MIDlet (${rootErr.javaClass.simpleName}): $msg"
+                    }
+                }
+            }
+            start()
+        }
     }
 
     fun dispatchKeyDown(key: NokiaE72Key, useSecondary: Boolean) {
         if (isStopping.get()) return
         val instance = midletInstance ?: return
-        runCatching {
-            val targetCode = resolveKeyCode(key, useSecondary)
-            invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
-        }
+        Thread({
+            runCatching {
+                val targetCode = resolveKeyCode(key, useSecondary)
+                invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
+            }.onFailure { rawErr ->
+                val rootErr = unwrapThrowable(rawErr)
+                val msg = rootErr.localizedMessage
+                    ?: rootErr.message
+                    ?: rootErr.javaClass.simpleName
+                postUi {
+                    if (!isStopping.get()) {
+                        runtimeStatus = "Lỗi phím (${rootErr.javaClass.simpleName}): $msg"
+                    }
+                }
+            }
+        }, "J2meKeyDown").start()
     }
 
     fun dispatchKeyUp(key: NokiaE72Key, useSecondary: Boolean) {
         if (isStopping.get()) return
         val instance = midletInstance ?: return
-        runCatching {
-            val targetCode = resolveKeyCode(key, useSecondary)
-            invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
-        }
+        Thread({
+            runCatching {
+                val targetCode = resolveKeyCode(key, useSecondary)
+                invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
+            }.onFailure { rawErr ->
+                val rootErr = unwrapThrowable(rawErr)
+                val msg = rootErr.localizedMessage
+                    ?: rootErr.message
+                    ?: rootErr.javaClass.simpleName
+                postUi {
+                    if (!isStopping.get()) {
+                        runtimeStatus = "Lỗi phím (${rootErr.javaClass.simpleName}): $msg"
+                    }
+                }
+            }
+        }, "J2meKeyUp").start()
     }
 
     private fun resolveKeyCode(key: NokiaE72Key, useSecondary: Boolean): Int {
@@ -280,17 +317,38 @@ class J2meRuntimeEngine(
         val displayCls = Class.forName("javax.microedition.lcdui.Display")
         val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
         val getDisplay = displayCls.getMethod("getDisplay", midletCls)
-        val displayObj = getDisplay.invoke(null, midlet) ?: return
+        val displayObj = getDisplay.invoke(null, midlet)
+            ?: displayCls.getMethod("getActiveDisplay").invoke(null)
+            ?: return
+
         val getCurrent = displayCls.getMethod("getCurrent")
-        val currentScreen = getCurrent.invoke(displayObj) ?: return
+        val currentScreen = getCurrent.invoke(displayObj)
+        if (currentScreen == null) {
+            postUi {
+                if (!isStopping.get() && !hasReceivedMidletFrame) {
+                    runtimeStatus = "Chưa có màn hình MIDlet (Display.getCurrent() = null)"
+                }
+            }
+            return
+        }
 
         val keyMethod = findMethodInHierarchy(
             currentScreen.javaClass,
             methodName,
             Int::class.javaPrimitiveType!!
-        ) ?: return
-        keyMethod.isAccessible = true
-        keyMethod.invoke(currentScreen, keyCode)
+        )
+        if (keyMethod != null) {
+            keyMethod.isAccessible = true
+            keyMethod.invoke(currentScreen, keyCode)
+        }
+
+        runCatching {
+            val renderMethod = displayCls.getMethod(
+                "renderDisplayable",
+                Class.forName("javax.microedition.lcdui.Displayable")
+            )
+            renderMethod.invoke(displayObj, currentScreen)
+        }
     }
 
     fun renderFrame(bitmap: Bitmap) {
