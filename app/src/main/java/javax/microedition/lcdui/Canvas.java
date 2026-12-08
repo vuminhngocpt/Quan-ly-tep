@@ -24,9 +24,17 @@ public abstract class Canvas extends Displayable {
     public static final int KEY_STAR = '*';
     public static final int KEY_POUND = '#';
 
+    private static final ThreadLocal<Boolean> IN_PAINT = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
+        }
+    };
+
     private int width = 240;
     private int height = 320;
     private boolean fullScreenMode = false;
+    private volatile boolean pendingRepaint = false;
 
     protected Canvas() {
         super();
@@ -48,10 +56,7 @@ public abstract class Canvas extends Displayable {
     public void setFullScreenMode(boolean mode) {
         if (this.fullScreenMode == mode) return;
         this.fullScreenMode = mode;
-        Display display = Display.getActiveDisplay();
-        if (display != null && display.getCurrent() == this) {
-            display.renderDisplayable(this);
-        }
+        requestRenderIfCurrent();
     }
 
     public boolean isFullScreenMode() {
@@ -151,14 +156,44 @@ public abstract class Canvas extends Displayable {
     }
 
     public void repaint(int x, int y, int width, int height) {
+        if (Boolean.TRUE.equals(IN_PAINT.get())) {
+            pendingRepaint = true;
+            return;
+        }
+        requestRenderIfCurrent();
+    }
+
+    public void serviceRepaints() {
+        if (Boolean.TRUE.equals(IN_PAINT.get())) {
+            pendingRepaint = true;
+            return;
+        }
+        pendingRepaint = false;
+        requestRenderIfCurrent();
+    }
+
+    private void requestRenderIfCurrent() {
         Display display = Display.getActiveDisplay();
-        if (display != null && display.getCurrent() == this) {
+        if (display == null) return;
+        Displayable cur = display.getCurrent();
+        if (cur == this || cur == null) {
             display.renderDisplayable(this);
         }
     }
 
-    public void serviceRepaints() {
-        repaint();
+    void invokePaint(Graphics g) {
+        if (g == null) return;
+        IN_PAINT.set(Boolean.TRUE);
+        pendingRepaint = false;
+        try {
+            paint(g);
+        } finally {
+            IN_PAINT.set(Boolean.FALSE);
+        }
+        if (pendingRepaint) {
+            pendingRepaint = false;
+            requestRenderIfCurrent();
+        }
     }
 
     protected abstract void paint(Graphics g);
