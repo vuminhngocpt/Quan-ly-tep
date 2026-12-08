@@ -4,6 +4,7 @@ import dalvik.system.DexClassLoader
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Modifier
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarEntry
@@ -47,6 +48,30 @@ object J2meDexLoader {
         }
     }
 
+    private fun findFallbackMidletClassName(jarFile: File, loader: DexClassLoader): String? {
+        return try {
+            val midletBase = Class.forName("javax.microedition.midlet.MIDlet", false, loader)
+            JarFile(jarFile).use { jar ->
+                val entries = jar.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || !entry.name.endsWith(".class", ignoreCase = true)) continue
+                    if (entry.name.contains('$')) continue
+                    val className = entry.name.removeSuffix(".class").replace('/', '.')
+                    val loaded = runCatching {
+                        Class.forName(className, false, loader)
+                    }.getOrNull() ?: continue
+                    if (midletBase.isAssignableFrom(loaded) && !Modifier.isAbstract(loaded.modifiers)) {
+                        return className
+                    }
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun sha256Short(input: String): String {
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -83,9 +108,6 @@ object J2meDexLoader {
             }
 
             val manifest = parseManifest(jarFile)
-                ?: return Result.failure(
-                    IllegalStateException("Không tìm thấy thuộc tính MIDlet-1 hợp lệ trong MANIFEST.MF")
-                )
 
             val dexOutDir = File(profileDir, "dex_cache").apply {
                 if (!exists() && !mkdirs() && !exists()) {
@@ -151,12 +173,27 @@ object J2meDexLoader {
                 parentClassLoader
             )
 
-            val midletClass = loader.loadClass(manifest.mainClassName)
+            val targetClassName = manifest?.mainClassName
+                ?: findFallbackMidletClassName(jarFile, loader)
+                ?: return Result.failure(
+                    IllegalStateException("Không tìm thấy MIDlet-1 hoặc lớp MIDlet hợp lệ trong ${jarFile.name}")
+                )
+
+            val midletClass = loader.loadClass(targetClassName)
             val ctor = midletClass.getDeclaredConstructor().apply {
                 isAccessible = true
             }
-            val instance = runCatching { ctor.newInstance() }
-                .getOrElse { rawErr -> throw unwrapThrowable(rawErr) }
+
+            val previousLoader = Thread.currentThread().contextClassLoader
+            val instance = try {
+                Thread.currentThread().contextClassLoader = loader
+                runCatching { ctor.newInstance() }
+                    .getOrElse { rawErr -> throw unwrapThrowable(rawErr) }
+            } finally {
+                runCatching {
+                    Thread.currentThread().contextClassLoader = previousLoader
+                }
+            }
 
             Result.success(instance)
         } catch (t: Throwable) {
@@ -168,14 +205,11 @@ object J2meDexLoader {
         }
     }
 
-    /**
-     * Đảm bảo các tài nguyên không phải .class từ JAR gốc có mặt trong tệp outputDexJar
-     * để getResourceAsStream() của MIDlet tìm thấy tài nguyên (dữ liệu lịch, ảnh, v.v.).
-     */
     private fun ensureJarResourcesIncluded(sourceJar: File, targetDexJar: File) {
         if (!sourceJar.exists() || !targetDexJar.exists()) return
+        val parentDir = targetDexJar.parentFile ?: return
         val tempMerged = File(
-            targetDexJar.parentFile ?: return,
+            parentDir,
             "merged_${System.nanoTime()}_${targetDexJar.name}"
         )
         try {
