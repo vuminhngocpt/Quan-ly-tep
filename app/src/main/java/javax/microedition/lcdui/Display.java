@@ -106,7 +106,7 @@ public class Display {
         }
     }
 
-    public void setCurrent(Alert alert, Displayable nextDisplayable) {
+    public void setCurrent(Displayable alert, Displayable nextDisplayable) {
         if (alert != null) {
             setCurrent(alert);
         } else if (nextDisplayable != null) {
