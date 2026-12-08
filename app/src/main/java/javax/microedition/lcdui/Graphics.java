@@ -3,6 +3,7 @@ package javax.microedition.lcdui;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -19,6 +20,16 @@ public class Graphics {
 
     public static final int SOLID = 0;
     public static final int DOTTED = 1;
+
+    // Chuẩn transform tương thích Sprite.*
+    public static final int TRANS_NONE = 0;
+    public static final int TRANS_ROT90 = 5;
+    public static final int TRANS_ROT180 = 3;
+    public static final int TRANS_ROT270 = 6;
+    public static final int TRANS_MIRROR = 2;
+    public static final int TRANS_MIRROR_ROT90 = 7;
+    public static final int TRANS_MIRROR_ROT180 = 1;
+    public static final int TRANS_MIRROR_ROT270 = 4;
 
     private final Canvas canvas;
     private final Paint paint;
@@ -148,7 +159,7 @@ public class Graphics {
         clipWidth = Math.max(0, width);
         clipHeight = Math.max(0, height);
         if (canvas != null) {
-            if (baseSaveCount > 0 && canvas.getSaveCount() >= baseSaveCount) {
+            if (baseSaveCount > 0 && canvas.getSaveCount() > baseSaveCount) {
                 canvas.restoreToCount(baseSaveCount);
                 canvas.save();
                 canvas.translate(translateX, translateY);
@@ -280,22 +291,79 @@ public class Graphics {
         if (canvas == null || src == null || src.getBitmap() == null || width <= 0 || height <= 0) return;
         Bitmap bmp = src.getBitmap();
         if (bmp.isRecycled()) return;
+
         int safeX = Math.max(0, Math.min(xSrc, bmp.getWidth()));
         int safeY = Math.max(0, Math.min(ySrc, bmp.getHeight()));
         int safeW = Math.max(1, Math.min(width, bmp.getWidth() - safeX));
         int safeH = Math.max(1, Math.min(height, bmp.getHeight() - safeY));
 
-        int drawX = xDest;
-        int drawY = yDest;
-        if ((anchor & RIGHT) != 0) drawX -= safeW;
-        else if ((anchor & HCENTER) != 0) drawX -= safeW / 2;
-        if ((anchor & BOTTOM) != 0) drawY -= safeH;
-        else if ((anchor & VCENTER) != 0) drawY -= safeH / 2;
+        Bitmap region = null;
+        try {
+            region = Bitmap.createBitmap(bmp, safeX, safeY, safeW, safeH);
+            Matrix matrix = new Matrix();
+            switch (transform) {
+                case TRANS_MIRROR:
+                    matrix.preScale(-1f, 1f);
+                    matrix.postTranslate(safeW, 0f);
+                    break;
+                case TRANS_ROT180:
+                    matrix.preRotate(180f);
+                    matrix.postTranslate(safeW, safeH);
+                    break;
+                case TRANS_MIRROR_ROT180:
+                    matrix.preScale(1f, -1f);
+                    matrix.postTranslate(0f, safeH);
+                    break;
+                case TRANS_ROT90:
+                    matrix.preRotate(90f);
+                    matrix.postTranslate(safeH, 0f);
+                    break;
+                case TRANS_ROT270:
+                    matrix.preRotate(270f);
+                    matrix.postTranslate(0f, safeW);
+                    break;
+                case TRANS_MIRROR_ROT90:
+                    matrix.preRotate(90f);
+                    matrix.preScale(-1f, 1f);
+                    break;
+                case TRANS_MIRROR_ROT270:
+                    matrix.preRotate(270f);
+                    matrix.preScale(-1f, 1f);
+                    matrix.postTranslate(safeH, safeW);
+                    break;
+                case TRANS_NONE:
+                default:
+                    break;
+            }
 
-        paint.setStyle(Paint.Style.FILL);
-        Rect srcRect = new Rect(safeX, safeY, safeX + safeW, safeY + safeH);
-        Rect dstRect = new Rect(drawX, drawY, drawX + safeW, drawY + safeH);
-        canvas.drawBitmap(bmp, srcRect, dstRect, paint);
+            Bitmap transformed = matrix.isIdentity()
+                    ? region
+                    : Bitmap.createBitmap(region, 0, 0, safeW, safeH, matrix, false);
+
+            int outW = transformed.getWidth();
+            int outH = transformed.getHeight();
+            float drawX = xDest;
+            float drawY = yDest;
+            if ((anchor & RIGHT) != 0) drawX -= outW;
+            else if ((anchor & HCENTER) != 0) drawX -= outW / 2f;
+            if ((anchor & BOTTOM) != 0) drawY -= outH;
+            else if ((anchor & VCENTER) != 0) drawY -= outH / 2f;
+
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawBitmap(transformed, drawX, drawY, paint);
+
+            if (transformed != region && !transformed.isRecycled()) {
+                transformed.recycle();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (region != null && region != bmp && !region.isRecycled()) {
+                try {
+                    region.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     public void drawRGB(int[] rgbData, int offset, int scanlength, int x, int y,
@@ -304,13 +372,20 @@ public class Graphics {
         if (offset < 0 || offset + (long) (height - 1) * scanlength + width > rgbData.length) return;
         Bitmap bmp = null;
         try {
+            int[] pixels = rgbData;
+            if (!processAlpha) {
+                pixels = new int[rgbData.length];
+                for (int i = 0; i < rgbData.length; i++) {
+                    pixels[i] = 0xFF000000 | rgbData[i];
+                }
+            }
             bmp = Bitmap.createBitmap(
-                    rgbData,
+                    pixels,
                     offset,
                     scanlength,
                     width,
                     height,
-                    processAlpha ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565
+                    Bitmap.Config.ARGB_8888
             );
             paint.setStyle(Paint.Style.FILL);
             canvas.drawBitmap(bmp, x, y, paint);
