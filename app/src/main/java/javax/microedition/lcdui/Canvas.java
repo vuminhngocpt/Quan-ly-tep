@@ -31,9 +31,16 @@ public abstract class Canvas extends Displayable {
         }
     };
 
-    private int width = 240;
-    private int height = 320;
-    private boolean fullScreenMode = false;
+    private static final ThreadLocal<Boolean> REPASS_IN_PROGRESS = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
+        }
+    };
+
+    private volatile int width = 240;
+    private volatile int height = 320;
+    private volatile boolean fullScreenMode = false;
     private volatile boolean pendingRepaint = false;
 
     protected Canvas() {
@@ -175,8 +182,7 @@ public abstract class Canvas extends Displayable {
     private void requestRenderIfCurrent() {
         Display display = Display.getActiveDisplay();
         if (display == null) return;
-        Displayable cur = display.getCurrent();
-        if (cur == this || cur == null) {
+        if (display.getCurrent() == this) {
             display.renderDisplayable(this);
         }
     }
@@ -190,9 +196,14 @@ public abstract class Canvas extends Displayable {
         } finally {
             IN_PAINT.set(Boolean.FALSE);
         }
-        if (pendingRepaint) {
+        if (pendingRepaint && Boolean.FALSE.equals(REPASS_IN_PROGRESS.get())) {
             pendingRepaint = false;
-            requestRenderIfCurrent();
+            REPASS_IN_PROGRESS.set(Boolean.TRUE);
+            try {
+                requestRenderIfCurrent();
+            } finally {
+                REPASS_IN_PROGRESS.set(Boolean.FALSE);
+            }
         }
     }
 
