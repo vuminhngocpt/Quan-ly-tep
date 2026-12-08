@@ -1,6 +1,7 @@
 package javax.microedition.midlet;
 
 public abstract class MIDlet {
+    private final Object lifecycleLock = new Object();
     private volatile boolean destroyed = false;
     private volatile boolean paused = false;
 
@@ -15,22 +16,22 @@ public abstract class MIDlet {
     protected abstract void destroyApp(boolean unconditional) throws MIDletStateChangeException;
 
     public final void notifyDestroyed() {
-        if (destroyed) {
-            return;
-        }
-        destroyed = true;
-        paused = false;
-        try {
-            destroyApp(true);
-        } catch (Throwable ignored) {
+        synchronized (lifecycleLock) {
+            if (destroyed) {
+                return;
+            }
+            destroyed = true;
+            paused = false;
         }
     }
 
     public final void notifyPaused() {
-        if (destroyed || paused) {
-            return;
+        synchronized (lifecycleLock) {
+            if (destroyed || paused) {
+                return;
+            }
+            paused = true;
         }
-        paused = true;
         try {
             pauseApp();
         } catch (Throwable ignored) {
@@ -38,10 +39,12 @@ public abstract class MIDlet {
     }
 
     public final void resumeRequest() {
-        if (destroyed || !paused) {
-            return;
+        synchronized (lifecycleLock) {
+            if (destroyed || !paused) {
+                return;
+            }
+            paused = false;
         }
-        paused = false;
         try {
             startApp();
         } catch (Throwable ignored) {
@@ -52,10 +55,25 @@ public abstract class MIDlet {
         if (key == null || key.isEmpty()) {
             return null;
         }
-        return System.getProperty(key);
+        String prop = System.getProperty(key);
+        if (prop != null) {
+            return prop;
+        }
+        return System.getenv(key);
     }
 
     public final boolean isDestroyed() {
         return destroyed;
+    }
+
+    public final boolean isPaused() {
+        return paused;
+    }
+
+    public boolean platformRequest(String URL) throws javax.microedition.io.ConnectionNotFoundException {
+        if (URL == null || URL.trim().isEmpty()) {
+            throw new javax.microedition.io.ConnectionNotFoundException("Empty URL");
+        }
+        return false;
     }
 }
