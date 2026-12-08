@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -152,7 +153,7 @@ fun J2meEmulatorDialog(
         val activeEngine = latestEngine
         val snapshotSession = latestSession.copy(appStateNotes = latestNoteDraft)
         latestOnDismiss()
-        scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO + NonCancellable) {
             runCatching { activeEngine?.stopAndPersist() }
             runCatching { storage.saveSession(snapshotSession) }
         }
@@ -168,7 +169,7 @@ fun J2meEmulatorDialog(
         }
         onDispose {
             val snapshotSession = latestSession.copy(appStateNotes = latestNoteDraft)
-            scope.launch(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO + NonCancellable) {
                 runCatching { engine?.stopAndPersist() }
                 runCatching { storage.saveSession(snapshotSession) }
             }
@@ -256,7 +257,7 @@ fun J2meEmulatorDialog(
                             text = statusText,
                             color = if (initError != null) Color(0xFFF87171) else Color(0xFF34D399),
                             fontSize = 11.sp,
-                            maxLines = 1
+                            maxLines = 2
                         )
 
                         val activeBitmap = runCatching { engine?.screenBitmap }.getOrNull()
