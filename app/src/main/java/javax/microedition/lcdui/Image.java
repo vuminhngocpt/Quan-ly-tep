@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 
 public class Image {
-    private final Bitmap bitmap;
+    private Bitmap bitmap;
 
     private Image(Bitmap bitmap) {
         this.bitmap = bitmap;
@@ -19,15 +19,56 @@ public class Image {
         return new Image(bmp);
     }
 
+    private static InputStream openResourceStream(String name) {
+        String withSlash = name.startsWith("/") ? name : "/" + name;
+        String withoutSlash = name.startsWith("/") ? name.substring(1) : name;
+
+        ClassLoader contextLoader = null;
+        try {
+            contextLoader = Thread.currentThread().getContextClassLoader();
+        } catch (Throwable ignored) {
+        }
+
+        ClassLoader imgLoader = null;
+        try {
+            imgLoader = Image.class.getClassLoader();
+        } catch (Throwable ignored) {
+        }
+
+        String[] candidates = {withSlash, withoutSlash};
+        for (String path : candidates) {
+            if (path.isEmpty()) continue;
+
+            if (contextLoader != null) {
+                try {
+                    InputStream is = contextLoader.getResourceAsStream(withoutSlash);
+                    if (is != null) return is;
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (imgLoader != null) {
+                try {
+                    InputStream is = imgLoader.getResourceAsStream(withoutSlash);
+                    if (is != null) return is;
+                } catch (Throwable ignored) {
+                }
+            }
+
+            try {
+                InputStream is = Image.class.getResourceAsStream(path);
+                if (is != null) return is;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
     public static Image createImage(String name) throws IOException {
-        if (name == null) {
-            throw new IOException("Image name is null");
+        if (name == null || name.trim().isEmpty()) {
+            throw new IOException("Image name is null or empty");
         }
-        String normalized = name.startsWith("/") ? name : "/" + name;
-        InputStream is = Image.class.getResourceAsStream(normalized);
-        if (is == null) {
-            is = Image.class.getResourceAsStream(name);
-        }
+        InputStream is = openResourceStream(name.trim());
         if (is == null) {
             throw new IOException("Resource not found: " + name);
         }
@@ -58,6 +99,9 @@ public class Image {
         }
         int safeOffset = Math.max(0, Math.min(imageOffset, imageData.length));
         int safeLen = Math.max(0, Math.min(imageLength, imageData.length - safeOffset));
+        if (safeLen <= 0) {
+            return createImage(1, 1);
+        }
         Bitmap bmp = BitmapFactory.decodeByteArray(imageData, safeOffset, safeLen);
         if (bmp == null) {
             return createImage(1, 1);
@@ -66,7 +110,7 @@ public class Image {
     }
 
     public static Image createImage(Image source) {
-        if (source == null || source.bitmap == null) {
+        if (source == null || source.bitmap == null || source.bitmap.isRecycled()) {
             return createImage(1, 1);
         }
         Bitmap copy = source.bitmap.copy(Bitmap.Config.ARGB_8888, true);
@@ -74,24 +118,25 @@ public class Image {
     }
 
     public int getWidth() {
-        return bitmap != null ? bitmap.getWidth() : 0;
+        return (bitmap != null && !bitmap.isRecycled()) ? bitmap.getWidth() : 0;
     }
 
     public int getHeight() {
-        return bitmap != null ? bitmap.getHeight() : 0;
+        return (bitmap != null && !bitmap.isRecycled()) ? bitmap.getHeight() : 0;
     }
 
     public boolean isMutable() {
-        return bitmap != null && bitmap.isMutable();
+        return bitmap != null && !bitmap.isRecycled() && bitmap.isMutable();
     }
 
-    public Graphics getGraphics() {
+    public synchronized Graphics getGraphics() {
         Bitmap target = bitmap;
-        if (target == null || !target.isMutable()) {
-            target = (bitmap != null ? bitmap.copy(Bitmap.Config.ARGB_8888, true) : null);
-            if (target == null) {
-                target = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-            }
+        if (target == null || target.isRecycled() || !target.isMutable()) {
+            Bitmap copied = (target != null && !target.isRecycled())
+                    ? target.copy(Bitmap.Config.ARGB_8888, true)
+                    : null;
+            target = (copied != null) ? copied : Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            this.bitmap = target;
         }
         return new Graphics(target);
     }
