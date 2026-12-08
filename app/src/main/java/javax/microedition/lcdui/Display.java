@@ -4,13 +4,22 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.util.Log;
+import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import javax.microedition.midlet.MIDlet;
 
 public class Display {
     private static final String TAG = "J2meDisplay";
     private static final ConcurrentHashMap<Integer, Display> INSTANCES = new ConcurrentHashMap<>();
+    private static final ExecutorService SERIAL_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "J2meSerialCall");
+        t.setDaemon(true);
+        return t;
+    });
+
     private static volatile Display activeDisplay;
     private static volatile Consumer<Bitmap> frameSink;
 
@@ -59,16 +68,16 @@ public class Display {
 
     public void configureScreenSize(int width, int height) {
         if (width <= 0 || height <= 0) return;
-        Displayable targetToRender = null;
+        Displayable targetToRender;
         synchronized (displayLock) {
             this.screenWidth = width;
             this.screenHeight = height;
-            if (current != null) {
-                current.setSize(width, height);
-                if (current instanceof Canvas) {
-                    ((Canvas) current).setScreenSize(width, height);
+            targetToRender = this.current;
+            if (targetToRender != null) {
+                targetToRender.setSize(width, height);
+                if (targetToRender instanceof Canvas) {
+                    ((Canvas) targetToRender).setScreenSize(width, height);
                 }
-                targetToRender = current;
             }
         }
         if (targetToRender != null) {
@@ -129,13 +138,13 @@ public class Display {
 
     public void callSerially(Runnable r) {
         if (r == null) return;
-        new Thread(() -> {
+        SERIAL_EXECUTOR.execute(() -> {
             try {
                 r.run();
             } catch (Throwable t) {
                 Log.e(TAG, "callSerially task failed", t);
             }
-        }, "J2meSerialCall").start();
+        });
     }
 
     public void renderDisplayable(Displayable displayable) {
@@ -164,15 +173,49 @@ public class Display {
             android.graphics.Canvas androidCanvas = new android.graphics.Canvas(bmp);
             androidCanvas.drawColor(Color.BLACK);
 
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            paint.setColor(Color.WHITE);
-            paint.setTextSize(16f);
+            Paint headerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            headerPaint.setColor(Color.CYAN);
+            headerPaint.setTextSize(18f);
+            headerPaint.setFakeBoldText(true);
+
+            Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bodyPaint.setColor(Color.WHITE);
+            bodyPaint.setTextSize(15f);
 
             String title = displayable.getTitle();
-            String label = (title != null && !title.isEmpty())
+            String header = (title != null && !title.isEmpty())
                     ? title
                     : displayable.getClass().getSimpleName();
-            androidCanvas.drawText(label, 16f, 36f, paint);
+            androidCanvas.drawText(header, 16f, 28f, headerPaint);
+
+            float y = 56f;
+            if (displayable instanceof Alert) {
+                String text = ((Alert) displayable).getString();
+                if (text != null && !text.isEmpty()) {
+                    y = drawWrappedText(androidCanvas, text, 16f, y, w - 32f, 20f, bodyPaint);
+                }
+            } else if (displayable instanceof List) {
+                List list = (List) displayable;
+                int size = list.size();
+                int selectedIdx = list.getSelectedIndex();
+                for (int i = 0; i < size && y < h - 24f; i++) {
+                    String itemStr = list.getString(i);
+                    String prefix = (i == selectedIdx) ? "> " : "  ";
+                    bodyPaint.setColor(i == selectedIdx ? Color.YELLOW : Color.WHITE);
+                    androidCanvas.drawText(prefix + (itemStr != null ? itemStr : ""), 16f, y, bodyPaint);
+                    y += 22f;
+                }
+            } else if (displayable instanceof TextBox) {
+                String text = ((TextBox) displayable).getString();
+                if (text != null && !text.isEmpty()) {
+                    drawWrappedText(androidCanvas, text, 16f, y, w - 32f, 20f, bodyPaint);
+                }
+            } else {
+                String extraText = invokeOptionalStringGetter(displayable, "getString");
+                if (extraText != null && !extraText.isEmpty()) {
+                    drawWrappedText(androidCanvas, extraText, 16f, y, w - 32f, 20f, bodyPaint);
+                }
+            }
 
             sink.accept(bmp);
         } catch (Throwable t) {
@@ -219,6 +262,49 @@ public class Display {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    private static float drawWrappedText(
+            android.graphics.Canvas canvas,
+            String text,
+            float x,
+            float startY,
+            float maxWidth,
+            float lineHeight,
+            Paint paint
+    ) {
+        float y = startY;
+        float maxY = canvas.getHeight() - 20f;
+        int start = 0;
+        int len = text.length();
+        while (start < len && y <= maxY) {
+            int end = len;
+            while (end > start && paint.measureText(text, start, end) > maxWidth) {
+                end--;
+            }
+            if (end == start) {
+                end = Math.min(len, start + 1);
+            } else if (end < len) {
+                int spaceIdx = text.lastIndexOf(' ', end - 1);
+                if (spaceIdx > start) {
+                    end = spaceIdx + 1;
+                }
+            }
+            canvas.drawText(text, start, end, x, y, paint);
+            y += lineHeight;
+            start = end;
+        }
+        return y;
+    }
+
+    private static String invokeOptionalStringGetter(Object target, String methodName) {
+        try {
+            Method m = target.getClass().getMethod(methodName);
+            Object val = m.invoke(target);
+            return val != null ? val.toString() : null;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }
