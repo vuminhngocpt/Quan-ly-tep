@@ -35,6 +35,9 @@ class J2meRuntimeEngine(
     @Volatile
     private var midletInstance: Any? = null
 
+    @Volatile
+    private var hasReceivedMidletFrame = false
+
     private var frameBuffer: Bitmap? = null
 
     private fun unwrapThrowable(t: Throwable): Throwable {
@@ -45,15 +48,22 @@ class J2meRuntimeEngine(
         return cur
     }
 
+    private fun targetWidth(): Int = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
+
+    private fun targetHeight(): Int = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+
     private fun ensureFrameBuffer(): Bitmap? {
         synchronized(lock) {
             if (isStopping.get()) return null
+            val w = targetWidth()
+            val h = targetHeight()
             val current = frameBuffer
-            if (current != null && !current.isRecycled) {
+            if (current != null && !current.isRecycled && current.width == w && current.height == h) {
                 return current
             }
-            val w = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
-            val h = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+            if (current != null && !current.isRecycled) {
+                runCatching { current.recycle() }
+            }
             val created = runCatching {
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             }.getOrNull()
@@ -78,8 +88,8 @@ class J2meRuntimeEngine(
     private fun bindDisplayFrameSink() {
         runCatching {
             val displayCls = Class.forName("javax.microedition.lcdui.Display")
-            val w = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
-            val h = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+            val w = targetWidth()
+            val h = targetHeight()
 
             val setFrameSinkMethod = runCatching {
                 displayCls.getMethod("setFrameSink", java.util.function.Consumer::class.java)
@@ -87,7 +97,8 @@ class J2meRuntimeEngine(
 
             if (setFrameSinkMethod != null) {
                 val sink = java.util.function.Consumer<Bitmap> { bmp ->
-                    if (bmp != null) {
+                    if (bmp != null && !isStopping.get()) {
+                        hasReceivedMidletFrame = true
                         renderFrame(bmp)
                     }
                 }
@@ -114,6 +125,7 @@ class J2meRuntimeEngine(
     fun start() {
         if (isRunning) return
         isStopping.set(false)
+        hasReceivedMidletFrame = false
 
         Thread {
             runCatching {
@@ -128,6 +140,7 @@ class J2meRuntimeEngine(
                     System.setProperty("microedition.locale", "vi-VN")
                 }
 
+                // Gắn frameSink trước khi nạp & khởi tạo MIDlet để không bỏ lỡ Display.setCurrent()
                 bindDisplayFrameSink()
 
                 if (!jarFile.exists() || !jarFile.isFile) {
@@ -136,6 +149,12 @@ class J2meRuntimeEngine(
                         runtimeStatus = "Không tìm thấy tệp JAR: ${jarFile.name}"
                     }
                     return@runCatching
+                }
+
+                postUi {
+                    if (!isStopping.get()) {
+                        runtimeStatus = "Đang nạp MIDlet: ${jarFile.name}"
+                    }
                 }
 
                 val parentLoader = javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
@@ -154,26 +173,46 @@ class J2meRuntimeEngine(
                     }
 
                     bindDisplayFrameSink()
-                    renderBootSplash()
+
                     postUi {
                         if (!isStopping.get()) {
                             isRunning = true
-                            runtimeStatus = "Đang chạy: ${jarFile.name}"
+                            runtimeStatus = "Đang khởi động MIDlet: ${jarFile.name}"
                         }
                     }
 
+                    var startFailed = false
                     runCatching {
                         val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
                             ?: instance.javaClass.getDeclaredMethod("startApp")
                         startAppMethod.isAccessible = true
                         startAppMethod.invoke(instance)
                     }.onFailure { rawErr ->
+                        startFailed = true
                         val rootErr = unwrapThrowable(rawErr)
                         val msg = rootErr.localizedMessage
                             ?: rootErr.message
                             ?: rootErr.javaClass.simpleName
                         postUi {
                             runtimeStatus = "Lỗi startApp (${rootErr.javaClass.simpleName}): $msg"
+                        }
+                    }
+
+                    // Chỉ vẽ màn hình chờ nếu MIDlet chưa đẩy khung hình nào lên frameSink
+                    if (!startFailed && !hasReceivedMidletFrame && !isStopping.get()) {
+                        renderBootSplash()
+                    }
+
+                    if (!startFailed && !isStopping.get()) {
+                        postUi {
+                            if (!isStopping.get()) {
+                                isRunning = true
+                                runtimeStatus = if (hasReceivedMidletFrame) {
+                                    "Đang chạy: ${jarFile.name}"
+                                } else {
+                                    "MIDlet đã khởi động (${jarFile.name}) — chờ vẽ khung hình"
+                                }
+                            }
                         }
                     }
                 }.onFailure { rawErr ->
@@ -260,16 +299,18 @@ class J2meRuntimeEngine(
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }.getOrNull() ?: return
 
+        hasReceivedMidletFrame = true
         postUi {
             if (!isStopping.get()) {
                 screenBitmap = snapshot
+                runtimeStatus = "Đang chạy: ${jarFile.name}"
             }
         }
     }
 
     private fun renderBootSplash() {
         synchronized(lock) {
-            if (isStopping.get()) return
+            if (isStopping.get() || hasReceivedMidletFrame) return
             val buf = ensureFrameBuffer() ?: return
             if (buf.isRecycled) return
             val snapshot = runCatching {
@@ -285,7 +326,7 @@ class J2meRuntimeEngine(
             }.getOrNull() ?: return
 
             postUi {
-                if (!isStopping.get()) {
+                if (!isStopping.get() && !hasReceivedMidletFrame) {
                     screenBitmap = snapshot
                 }
             }
