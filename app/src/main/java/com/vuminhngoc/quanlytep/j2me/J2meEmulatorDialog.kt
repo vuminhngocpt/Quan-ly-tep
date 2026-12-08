@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,10 +38,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun J2meEmulatorDialog(
@@ -55,7 +60,11 @@ fun J2meEmulatorDialog(
             .getOrElse { safeJarName }
     }
 
-    var initError by remember(safeJarPath) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val isClosing = remember(safeJarPath, stableJarId) { AtomicBoolean(false) }
+
+    var initError by remember(safeJarPath, stableJarId) { mutableStateOf<String?>(null) }
+    var sessionLoaded by remember(safeJarPath, stableJarId) { mutableStateOf(false) }
     var session by remember(safeJarPath, stableJarId) {
         mutableStateOf(
             J2meSavedSession(
@@ -77,73 +86,91 @@ fun J2meEmulatorDialog(
     }
 
     LaunchedEffect(safeJarPath, stableJarId) {
-        runCatching {
-            val loaded = storage.loadOrCreateSession(safeJarName, safeJarPath)
-            val saved = storage.saveSession(loaded, incrementLaunch = true)
+        isClosing.set(false)
+        sessionLoaded = false
+        initError = null
+
+        val loadOutcome = withContext(Dispatchers.IO) {
+            runCatching {
+                val loaded = storage.loadOrCreateSession(safeJarName, safeJarPath)
+                storage.saveSession(loaded, incrementLaunch = true)
+            }
+        }
+
+        loadOutcome.onSuccess { saved ->
             session = saved
             noteDraft = saved.appStateNotes
             initError = null
+            sessionLoaded = true
         }.onFailure { err ->
-            initError = err.localizedMessage ?: "Không thể khởi tạo phiên J2ME."
+            val msg = err.localizedMessage ?: err.javaClass.simpleName
+            initError = "Không thể khởi tạo phiên J2ME: $msg"
             lastKeyLog = initError.orEmpty()
+            sessionLoaded = true
         }
     }
 
-    val engine: J2meRuntimeEngine? = remember(safeJarPath, stableJarId) {
-        runCatching {
-            J2meRuntimeEngine(
-                jarFile = jarFile,
-                session = session,
-                storage = storage
-            )
-        }.onFailure { err ->
-            initError = err.localizedMessage ?: "Không thể khởi tạo J2ME Runtime Engine."
-        }.getOrNull()
+    val engine: J2meRuntimeEngine? = remember(safeJarPath, stableJarId, sessionLoaded) {
+        if (!sessionLoaded) {
+            null
+        } else {
+            runCatching {
+                J2meRuntimeEngine(
+                    jarFile = jarFile,
+                    session = session,
+                    storage = storage
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: err.javaClass.simpleName
+                initError = "Không thể khởi tạo J2ME Runtime Engine: $msg"
+            }.getOrNull()
+        }
     }
 
     val latestSession by rememberUpdatedState(session)
     val latestNoteDraft by rememberUpdatedState(noteDraft)
+    val latestEngine by rememberUpdatedState(engine)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     val formattedTime = remember(session.lastLaunchedEpochMs) {
         if (session.lastLaunchedEpochMs <= 0L) {
             "—"
         } else {
             runCatching {
-                SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US)
                     .format(Date(session.lastLaunchedEpochMs))
             }.getOrDefault("—")
         }
     }
 
-    fun persistCurrentState() {
-        runCatching { engine?.stopAndPersist() }
-        val saved = runCatching {
-            storage.saveSession(latestSession.copy(appStateNotes = latestNoteDraft))
-        }.getOrNull()
-        if (saved != null) {
-            session = saved
+    fun closeDialogSafely() {
+        if (!isClosing.compareAndSet(false, true)) return
+        val activeEngine = latestEngine
+        val snapshotSession = latestSession.copy(appStateNotes = latestNoteDraft)
+        latestOnDismiss()
+        scope.launch(Dispatchers.IO) {
+            runCatching { activeEngine?.stopAndPersist() }
+            runCatching { storage.saveSession(snapshotSession) }
         }
     }
 
     DisposableEffect(engine) {
-        if (engine != null) {
+        if (engine != null && !isClosing.get()) {
             runCatching { engine.start() }.onFailure { err ->
                 lastKeyLog = "Lỗi khởi động MIDlet: ${err.localizedMessage ?: err.javaClass.simpleName}"
             }
         }
         onDispose {
-            runCatching { engine?.stopAndPersist() }
-            runCatching {
-                storage.saveSession(latestSession.copy(appStateNotes = latestNoteDraft))
+            val snapshotSession = latestSession.copy(appStateNotes = latestNoteDraft)
+            scope.launch(Dispatchers.IO) {
+                runCatching { engine?.stopAndPersist() }
+                runCatching { storage.saveSession(snapshotSession) }
             }
         }
     }
 
     Dialog(
-        onDismissRequest = {
-            persistCurrentState()
-            onDismiss()
-        },
+        onDismissRequest = { closeDialogSafely() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -178,7 +205,15 @@ fun J2meEmulatorDialog(
                         selected = session.e72KeypadEnabled,
                         onClick = {
                             val next = session.copy(e72KeypadEnabled = !session.e72KeypadEnabled)
-                            session = runCatching { storage.saveSession(next) }.getOrDefault(next)
+                            session = next
+                            scope.launch(Dispatchers.IO) {
+                                val saved = runCatching { storage.saveSession(next) }.getOrNull()
+                                if (saved != null) {
+                                    withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                        session = saved
+                                    }
+                                }
+                            }
                         },
                         label = { Text("E72 Pad", fontSize = 11.sp) }
                     )
@@ -187,12 +222,7 @@ fun J2meEmulatorDialog(
                         onClick = { showDataPanel = !showDataPanel },
                         label = { Text("Dữ liệu", fontSize = 11.sp) }
                     )
-                    TextButton(
-                        onClick = {
-                            persistCurrentState()
-                            onDismiss()
-                        }
-                    ) {
+                    TextButton(onClick = { closeDialogSafely() }) {
                         Text("Lưu & Đóng", color = Color(0xFF60A5FA), fontSize = 12.sp)
                     }
                 }
@@ -225,10 +255,16 @@ fun J2meEmulatorDialog(
 
                         val activeBitmap = runCatching { engine?.screenBitmap }.getOrNull()
                         val frameData: Pair<ImageBitmap, Float>? = remember(activeBitmap) {
-                            if (activeBitmap != null && !activeBitmap.isRecycled && activeBitmap.width > 0 && activeBitmap.height > 0) {
+                            if (
+                                activeBitmap != null &&
+                                !activeBitmap.isRecycled &&
+                                activeBitmap.width > 0 &&
+                                activeBitmap.height > 0
+                            ) {
                                 runCatching {
-                                    activeBitmap.asImageBitmap() to (activeBitmap.width.toFloat() / activeBitmap.height.toFloat())
-                                        .coerceIn(0.25f, 4f)
+                                    activeBitmap.asImageBitmap() to
+                                        (activeBitmap.width.toFloat() / activeBitmap.height.toFloat())
+                                            .coerceIn(0.25f, 4f)
                                 }.getOrNull()
                             } else {
                                 null
@@ -309,20 +345,26 @@ fun J2meEmulatorDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                                    val cleanNote = noteDraft.trim().take(30)
-                                    val updated = runCatching {
-                                        storage.upsertRmsRecord(
-                                            session = session.copy(appStateNotes = noteDraft),
-                                            storeName = "default_rms",
-                                            recordValue = "save@$stamp:$cleanNote"
-                                        )
-                                    }.getOrNull()
-                                    if (updated != null) {
-                                        session = updated
-                                        lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
-                                    } else {
-                                        lastKeyLog = "Không thể lưu dữ liệu RMS."
+                                    val currentSession = session.copy(appStateNotes = noteDraft)
+                                    val currentNote = noteDraft
+                                    scope.launch(Dispatchers.IO) {
+                                        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                                        val cleanNote = currentNote.trim().take(30)
+                                        val updated = runCatching {
+                                            storage.upsertRmsRecord(
+                                                session = currentSession,
+                                                storeName = "default_rms",
+                                                recordValue = "save@$stamp:$cleanNote"
+                                            )
+                                        }.getOrNull()
+                                        withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                            if (updated != null) {
+                                                session = updated
+                                                lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
+                                            } else {
+                                                lastKeyLog = "Không thể lưu dữ liệu RMS."
+                                            }
+                                        }
                                     }
                                 }
                             ) {
@@ -330,19 +372,24 @@ fun J2meEmulatorDialog(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val cleared = runCatching {
-                                        storage.clearSavedData(
-                                            jarId = session.jarId,
-                                            jarName = safeJarName,
-                                            jarPath = safeJarPath
-                                        )
-                                    }.getOrNull()
-                                    if (cleared != null) {
-                                        session = cleared
-                                        noteDraft = ""
-                                        lastKeyLog = "Đã xóa dữ liệu lưu của $safeJarName"
-                                    } else {
-                                        lastKeyLog = "Không thể xóa dữ liệu lưu."
+                                    val targetJarId = session.jarId
+                                    scope.launch(Dispatchers.IO) {
+                                        val cleared = runCatching {
+                                            storage.clearSavedData(
+                                                jarId = targetJarId,
+                                                jarName = safeJarName,
+                                                jarPath = safeJarPath
+                                            )
+                                        }.getOrNull()
+                                        withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                            if (cleared != null) {
+                                                session = cleared
+                                                noteDraft = ""
+                                                lastKeyLog = "Đã xóa dữ liệu lưu của $safeJarName"
+                                            } else {
+                                                lastKeyLog = "Không thể xóa dữ liệu lưu."
+                                            }
+                                        }
                                     }
                                 }
                             ) {
