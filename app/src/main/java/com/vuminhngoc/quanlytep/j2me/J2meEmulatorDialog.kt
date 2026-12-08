@@ -120,10 +120,14 @@ fun J2meEmulatorDialog(
                     session = session,
                     storage = storage
                 )
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: err.javaClass.simpleName
-                initError = "Không thể khởi tạo J2ME Runtime Engine: $msg"
             }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(engine, sessionLoaded) {
+        if (sessionLoaded && engine == null && initError == null) {
+            initError = "Không thể khởi tạo J2ME Runtime Engine"
+            lastKeyLog = initError.orEmpty()
         }
     }
 
@@ -157,7 +161,9 @@ fun J2meEmulatorDialog(
     DisposableEffect(engine) {
         if (engine != null && !isClosing.get()) {
             runCatching { engine.start() }.onFailure { err ->
-                lastKeyLog = "Lỗi khởi động MIDlet: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                val msg = err.localizedMessage ?: err.javaClass.simpleName
+                initError = "Lỗi khởi động MIDlet: $msg"
+                lastKeyLog = initError.orEmpty()
             }
         }
         onDispose {
@@ -209,7 +215,7 @@ fun J2meEmulatorDialog(
                             scope.launch(Dispatchers.IO) {
                                 val saved = runCatching { storage.saveSession(next) }.getOrNull()
                                 if (saved != null) {
-                                    withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                    withContext(Dispatchers.Main) {
                                         session = saved
                                     }
                                 }
@@ -243,8 +249,8 @@ fun J2meEmulatorDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val statusText = engine?.runtimeStatus
-                            ?: initError
+                        val statusText = initError
+                            ?: engine?.runtimeStatus
                             ?: "Đang khởi tạo máy ảo J2ME..."
                         Text(
                             text = statusText,
@@ -357,7 +363,7 @@ fun J2meEmulatorDialog(
                                                 recordValue = "save@$stamp:$cleanNote"
                                             )
                                         }.getOrNull()
-                                        withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                        withContext(Dispatchers.Main) {
                                             if (updated != null) {
                                                 session = updated
                                                 lastKeyLog = "Đã lưu snapshot dữ liệu lúc $stamp"
@@ -381,7 +387,7 @@ fun J2meEmulatorDialog(
                                                 jarPath = safeJarPath
                                             )
                                         }.getOrNull()
-                                        withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+                                        withContext(Dispatchers.Main) {
                                             if (cleared != null) {
                                                 session = cleared
                                                 noteDraft = ""
