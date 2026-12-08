@@ -4,13 +4,13 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.util.Log;
-import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import javax.microedition.midlet.MIDlet;
 
 public class Display {
     private static final String TAG = "J2meDisplay";
-    private static final WeakHashMap<MIDlet, Display> INSTANCES = new WeakHashMap<>();
+    private static final ConcurrentHashMap<Integer, Display> INSTANCES = new ConcurrentHashMap<>();
     private static volatile Display activeDisplay;
     private static volatile Consumer<Bitmap> frameSink;
 
@@ -20,23 +20,30 @@ public class Display {
     private int screenWidth = 240;
     private int screenHeight = 320;
 
-    private Display(MIDlet midlet) {
+    private Display(MIDlet midlet, int initWidth, int initHeight) {
         this.midlet = midlet;
+        if (initWidth > 0) this.screenWidth = initWidth;
+        if (initHeight > 0) this.screenHeight = initHeight;
     }
 
     public static synchronized Display getDisplay(MIDlet m) {
+        int baseW = activeDisplay != null ? activeDisplay.screenWidth : 240;
+        int baseH = activeDisplay != null ? activeDisplay.screenHeight : 320;
+
         if (m == null) {
             if (activeDisplay != null) {
                 return activeDisplay;
             }
-            Display fallback = new Display(null);
+            Display fallback = new Display(null, baseW, baseH);
             activeDisplay = fallback;
             return fallback;
         }
-        Display existing = INSTANCES.get(m);
+
+        int key = System.identityHashCode(m);
+        Display existing = INSTANCES.get(key);
         if (existing == null) {
-            existing = new Display(m);
-            INSTANCES.put(m, existing);
+            existing = new Display(m, baseW, baseH);
+            INSTANCES.put(key, existing);
         }
         activeDisplay = existing;
         return existing;
@@ -201,7 +208,7 @@ public class Display {
             androidCanvas.drawColor(Color.BLACK);
 
             Graphics g = new Graphics(androidCanvas);
-            canvas.paint(g);
+            canvas.invokePaint(g);
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Canvas) failed for " + canvas.getClass().getName(), t);
