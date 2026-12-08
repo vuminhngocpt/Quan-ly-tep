@@ -2,81 +2,47 @@ package javax.microedition.lcdui;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
 public class Image {
-    private Bitmap bitmap;
+    private final Bitmap bitmap;
+    private final boolean mutable;
 
-    private Image(Bitmap bitmap) {
+    private Image(Bitmap bitmap, boolean mutable) {
         this.bitmap = bitmap;
+        this.mutable = mutable;
     }
 
     public static Image createImage(int width, int height) {
         int w = Math.max(1, width);
         int h = Math.max(1, height);
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        return new Image(bmp);
-    }
-
-    private static InputStream openResourceStream(String name) {
-        String withSlash = name.startsWith("/") ? name : "/" + name;
-        String withoutSlash = name.startsWith("/") ? name.substring(1) : name;
-
-        ClassLoader contextLoader = null;
-        try {
-            contextLoader = Thread.currentThread().getContextClassLoader();
-        } catch (Throwable ignored) {
-        }
-
-        ClassLoader imgLoader = null;
-        try {
-            imgLoader = Image.class.getClassLoader();
-        } catch (Throwable ignored) {
-        }
-
-        String[] candidates = {withSlash, withoutSlash};
-        for (String path : candidates) {
-            if (path.isEmpty()) continue;
-
-            if (contextLoader != null) {
-                try {
-                    InputStream is = contextLoader.getResourceAsStream(withoutSlash);
-                    if (is != null) return is;
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (imgLoader != null) {
-                try {
-                    InputStream is = imgLoader.getResourceAsStream(withoutSlash);
-                    if (is != null) return is;
-                } catch (Throwable ignored) {
-                }
-            }
-
-            try {
-                InputStream is = Image.class.getResourceAsStream(path);
-                if (is != null) return is;
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
+        return new Image(bmp, true);
     }
 
     public static Image createImage(String name) throws IOException {
-        if (name == null || name.trim().isEmpty()) {
-            throw new IOException("Image name is null or empty");
+        if (name == null) {
+            throw new NullPointerException("Image resource name is null");
         }
-        InputStream is = openResourceStream(name.trim());
-        if (is == null) {
-            throw new IOException("Resource not found: " + name);
+        String normalized = name.startsWith("/") ? name.substring(1) : name;
+        InputStream in = Image.class.getClassLoader() != null
+                ? Image.class.getClassLoader().getResourceAsStream(normalized)
+                : null;
+        if (in == null) {
+            in = Thread.currentThread().getContextClassLoader() != null
+                    ? Thread.currentThread().getContextClassLoader().getResourceAsStream(normalized)
+                    : null;
+        }
+        if (in == null) {
+            throw new IOException("Image resource not found: " + name);
         }
         try {
-            return createImage(is);
+            return createImage(in);
         } finally {
             try {
-                is.close();
+                in.close();
             } catch (IOException ignored) {
             }
         }
@@ -84,64 +50,127 @@ public class Image {
 
     public static Image createImage(InputStream stream) throws IOException {
         if (stream == null) {
-            throw new IOException("InputStream is null");
+            throw new NullPointerException("InputStream is null");
         }
-        Bitmap bmp = BitmapFactory.decodeStream(stream);
-        if (bmp == null) {
-            throw new IOException("Failed to decode image stream");
+        byte[] data = readAllBytes(stream);
+        if (data.length == 0) {
+            throw new IOException("Empty image stream");
         }
-        return new Image(bmp);
+        return createImage(data, 0, data.length);
     }
 
     public static Image createImage(byte[] imageData, int imageOffset, int imageLength) {
-        if (imageData == null || imageLength <= 0) {
-            return createImage(1, 1);
+        if (imageData == null) {
+            throw new NullPointerException("imageData is null");
         }
-        int safeOffset = Math.max(0, Math.min(imageOffset, imageData.length));
-        int safeLen = Math.max(0, Math.min(imageLength, imageData.length - safeOffset));
-        if (safeLen <= 0) {
-            return createImage(1, 1);
+        if (imageOffset < 0 || imageLength < 0 || imageOffset + imageLength > imageData.length) {
+            throw new ArrayIndexOutOfBoundsException("Invalid image buffer range");
         }
-        Bitmap bmp = BitmapFactory.decodeByteArray(imageData, safeOffset, safeLen);
-        if (bmp == null) {
-            return createImage(1, 1);
+        Bitmap decoded = BitmapFactory.decodeByteArray(imageData, imageOffset, imageLength);
+        if (decoded == null) {
+            throw new IllegalArgumentException("Failed to decode image bytes");
         }
-        return new Image(bmp);
+        Bitmap argb = decoded.getConfig() == Bitmap.Config.ARGB_8888 && decoded.isMutable()
+                ? decoded
+                : decoded.copy(Bitmap.Config.ARGB_8888, true);
+        if (argb != decoded && !decoded.isRecycled()) {
+            decoded.recycle();
+        }
+        return new Image(argb, false);
     }
 
     public static Image createImage(Image source) {
         if (source == null || source.bitmap == null || source.bitmap.isRecycled()) {
-            return createImage(1, 1);
+            throw new NullPointerException("Source image is null or recycled");
         }
-        Bitmap copy = source.bitmap.copy(Bitmap.Config.ARGB_8888, true);
-        return new Image(copy != null ? copy : createImage(1, 1).bitmap);
+        Bitmap copy = source.bitmap.copy(Bitmap.Config.ARGB_8888, false);
+        return new Image(copy, false);
+    }
+
+    public static Image createRGBImage(int[] rgb, int width, int height, boolean processAlpha) {
+        if (rgb == null) {
+            throw new NullPointerException("rgb array is null");
+        }
+        int w = Math.max(1, width);
+        int h = Math.max(1, height);
+        int needed = w * h;
+        int[] pixels = new int[needed];
+        int copyCount = Math.min(rgb.length, needed);
+        for (int i = 0; i < copyCount; i++) {
+            int px = rgb[i];
+            pixels[i] = processAlpha ? px : (0xFF000000 | px);
+        }
+        Bitmap bmp = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
+        return new Image(bmp, false);
+    }
+
+    public void getRGB(int[] rgbData, int offset, int scanlength, int x, int y, int width, int height) {
+        if (rgbData == null) {
+            throw new NullPointerException("rgbData is null");
+        }
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        if (bitmap == null || bitmap.isRecycled()) {
+            return;
+        }
+
+        int bmpW = bitmap.getWidth();
+        int bmpH = bitmap.getHeight();
+        int safeX = Math.max(0, Math.min(x, bmpW));
+        int safeY = Math.max(0, Math.min(y, bmpH));
+        int safeW = Math.min(width, bmpW - safeX);
+        int safeH = Math.min(height, bmpH - safeY);
+        if (safeW <= 0 || safeH <= 0) {
+            return;
+        }
+
+        int step = scanlength != 0 ? scanlength : safeW;
+        int[] temp = new int[safeW * safeH];
+        bitmap.getPixels(temp, 0, safeW, safeX, safeY, safeW, safeH);
+
+        for (int row = 0; row < safeH; row++) {
+            int dstRowStart = offset + row * step;
+            int srcRowStart = row * safeW;
+            for (int col = 0; col < safeW; col++) {
+                int dstIdx = dstRowStart + col;
+                if (dstIdx >= 0 && dstIdx < rgbData.length) {
+                    rgbData[dstIdx] = temp[srcRowStart + col];
+                }
+            }
+        }
+    }
+
+    public Graphics getGraphics() {
+        if (!mutable) {
+            throw new IllegalStateException("Immutable Image does not have a Graphics context");
+        }
+        return new Graphics(new android.graphics.Canvas(bitmap));
     }
 
     public int getWidth() {
-        return (bitmap != null && !bitmap.isRecycled()) ? bitmap.getWidth() : 0;
+        return bitmap != null && !bitmap.isRecycled() ? bitmap.getWidth() : 0;
     }
 
     public int getHeight() {
-        return (bitmap != null && !bitmap.isRecycled()) ? bitmap.getHeight() : 0;
+        return bitmap != null && !bitmap.isRecycled() ? bitmap.getHeight() : 0;
     }
 
     public boolean isMutable() {
-        return bitmap != null && !bitmap.isRecycled() && bitmap.isMutable();
+        return mutable;
     }
 
-    public synchronized Graphics getGraphics() {
-        Bitmap target = bitmap;
-        if (target == null || target.isRecycled() || !target.isMutable()) {
-            Bitmap copied = (target != null && !target.isRecycled())
-                    ? target.copy(Bitmap.Config.ARGB_8888, true)
-                    : null;
-            target = (copied != null) ? copied : Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-            this.bitmap = target;
-        }
-        return new Graphics(target);
-    }
-
-    public Bitmap getBitmap() {
+    public Bitmap getAndroidBitmap() {
         return bitmap;
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 }
