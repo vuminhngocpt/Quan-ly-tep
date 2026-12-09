@@ -26,7 +26,7 @@
 
  - 04/12/2026 cập nhật tính năng giải nén tệp iso 
  - 06/12/2026 cập nhật tính năng huỷ bỏ tác vụ nén 
- - 07/12/2026 cập nhật chạy tệp java bằng trình giả lập java 2.1 ( đang bị lỗi nhiều dòng máy chạy chip 32bit bị tự động thoát ứng dụng hoàn toàn tôi sẽ khắc phục sự cố này sớm nhất có thể vì vậy trình giả lập đang thiếu ổn định )
+ - 07/12/2026 cập nhật chạy tệp java bằng trình giả lập java do tôi viết code thủ công nên lỗi rất nhiều khi nào ổn định tôi sẽ thông báo trên đây mất quá nhiều thời gian vì lý do giấy phép và bản quyền tôi phải tự viết 100% nên giờ các tệp java có tệp mở được có tệp không giấy phép tôi dùng duy nhất không phải do tôi viết là bộ thư viện của nokia phát hành  )
  ## Tải Về Các Phiên Bản
 
   - Bản cập nhật mới nhất ổn định 02
