@@ -1,5 +1,6 @@
 package com.vuminhngoc.quanlytep.j2me
 
+import android.util.Log
 import dalvik.system.DexClassLoader
 import java.io.File
 import java.io.FileOutputStream
@@ -19,6 +20,7 @@ data class MidletManifestInfo(
 
 object J2meDexLoader {
 
+    private const val TAG = "J2meDexLoader"
     private val conversionLocks = ConcurrentHashMap<String, Any>()
 
     fun parseManifest(jarFile: File): MidletManifestInfo? {
@@ -27,10 +29,14 @@ object J2meDexLoader {
             JarFile(jarFile).use { jar ->
                 val attrs = jar.manifest?.mainAttributes ?: return null
                 val midlet1 = attrs.getValue("MIDlet-1") ?: return null
-                val parts = midlet1.split(",").map { it.trim() }
-                if (parts.size < 3 || parts[2].isBlank()) return null
+                val rawParts = midlet1.split(",").map { it.trim() }
+                if (rawParts.size < 3) return null
 
-                val normalizedClassName = parts[2]
+                val classPart = rawParts.last()
+                val iconPart = rawParts[rawParts.size - 2].takeIf { it.isNotBlank() }
+                val namePart = rawParts.dropLast(2).joinToString(", ").trim()
+
+                val normalizedClassName = classPart
                     .removeSuffix(".class")
                     .replace('/', '.')
                     .trim()
@@ -38,12 +44,13 @@ object J2meDexLoader {
                 if (normalizedClassName.isBlank()) return null
 
                 MidletManifestInfo(
-                    name = parts[0].ifBlank { jarFile.nameWithoutExtension },
-                    iconPath = parts[1].takeIf { it.isNotBlank() },
+                    name = namePart.ifBlank { jarFile.nameWithoutExtension },
+                    iconPath = iconPart,
                     mainClassName = normalizedClassName
                 )
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "parseManifest failed for ${jarFile.name}", t)
             null
         }
     }
@@ -58,16 +65,23 @@ object J2meDexLoader {
                     if (entry.isDirectory || !entry.name.endsWith(".class", ignoreCase = true)) continue
                     if (entry.name.contains('$')) continue
                     val className = entry.name.removeSuffix(".class").replace('/', '.')
-                    val loaded = runCatching {
+                    val loaded = try {
                         Class.forName(className, false, loader)
-                    }.getOrNull() ?: continue
+                    } catch (linkageErr: LinkageError) {
+                        Log.w(TAG, "LinkageError inspecting candidate class $className", linkageErr)
+                        null
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+
                     if (midletBase.isAssignableFrom(loaded) && !Modifier.isAbstract(loaded.modifiers)) {
                         return className
                     }
                 }
             }
             null
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "findFallbackMidletClassName failed for ${jarFile.name}", t)
             null
         }
     }
@@ -84,8 +98,13 @@ object J2meDexLoader {
 
     private fun unwrapThrowable(t: Throwable): Throwable {
         var cur: Throwable = t
-        while (cur is InvocationTargetException && cur.targetException != null) {
-            cur = cur.targetException!!
+        while (true) {
+            val next = when (cur) {
+                is InvocationTargetException -> cur.targetException
+                else -> cur.cause
+            }
+            if (next == null || next === cur) break
+            cur = next
         }
         return cur
     }
@@ -187,8 +206,11 @@ object J2meDexLoader {
             val previousLoader = Thread.currentThread().contextClassLoader
             val instance = try {
                 Thread.currentThread().contextClassLoader = loader
-                runCatching { ctor.newInstance() }
-                    .getOrElse { rawErr -> throw unwrapThrowable(rawErr) }
+                try {
+                    ctor.newInstance()
+                } catch (rawErr: Throwable) {
+                    throw unwrapThrowable(rawErr)
+                }
             } finally {
                 runCatching {
                     Thread.currentThread().contextClassLoader = previousLoader
@@ -198,7 +220,8 @@ object J2meDexLoader {
             Result.success(instance)
         } catch (t: Throwable) {
             val root = unwrapThrowable(t)
-            val detail = root.localizedMessage ?: root.message ?: root.javaClass.simpleName
+            val detail = root.message ?: root.localizedMessage ?: root.javaClass.simpleName
+            Log.e(TAG, "loadMidletInstance failed for ${jarFile.name} (top=${t.javaClass.name}, root=${root.javaClass.name})", t)
             Result.failure(
                 RuntimeException("Lỗi nạp MIDlet (${root.javaClass.simpleName}): $detail", root)
             )
@@ -246,6 +269,7 @@ object J2meDexLoader {
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
                         if (entry.name.endsWith(".class", ignoreCase = true)) continue
+                        if (entry.name.equals("META-INF/MANIFEST.MF", ignoreCase = true)) continue
                         if (existingNames.contains(entry.name)) continue
                         existingNames.add(entry.name)
                         jos.putNextEntry(JarEntry(entry.name))
@@ -271,7 +295,8 @@ object J2meDexLoader {
                 tempMerged.copyTo(targetDexJar, overwrite = true)
                 tempMerged.delete()
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "ensureJarResourcesIncluded failed for ${sourceJar.name}", t)
             if (tempMerged.exists()) {
                 runCatching { tempMerged.delete() }
             }
@@ -314,7 +339,7 @@ object J2meDexLoader {
 
             if (!tempOutput.renameTo(outputDexJar)) {
                 tempOutput.copyTo(outputDexJar, overwrite = true)
-                runCatching { tempOutput.delete() }
+                tempOutput.delete()
             }
 
             if (!outputDexJar.exists() || outputDexJar.length() <= 0L) {
@@ -325,7 +350,8 @@ object J2meDexLoader {
                 runCatching { tempOutput.delete() }
             }
             val root = unwrapThrowable(t)
-            val detail = root.localizedMessage ?: root.message ?: root.javaClass.simpleName
+            val detail = root.message ?: root.localizedMessage ?: root.javaClass.simpleName
+            Log.e(TAG, "convertJarToDexArchive failed for ${inputJar.name}", t)
             throw RuntimeException("Lỗi dx (${root.javaClass.simpleName}): $detail", root)
         }
     }
