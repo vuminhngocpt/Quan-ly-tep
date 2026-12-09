@@ -85,7 +85,11 @@ class J2meRuntimeEngine(
         val root = unwrapThrowable(rawErr)
         val detail = root.localizedMessage ?: root.message
         val causeMsg = root.cause?.localizedMessage ?: root.cause?.message
-        return when {
+        val topFrame = root.stackTrace.firstOrNull()?.let { frame ->
+            "${frame.className.substringAfterLast('.')}.${frame.methodName}:${frame.lineNumber}"
+        }
+
+        val base = when {
             !detail.isNullOrBlank() && !causeMsg.isNullOrBlank() && detail != causeMsg ->
                 "${root.javaClass.simpleName}: $detail ($causeMsg)"
             !detail.isNullOrBlank() ->
@@ -95,6 +99,7 @@ class J2meRuntimeEngine(
             else ->
                 root.javaClass.simpleName
         }
+        return if (topFrame != null) "$base @ $topFrame" else base
     }
 
     private fun targetWidth(): Int = session.screenWidth.coerceIn(240, 1280)
@@ -202,7 +207,7 @@ class J2meRuntimeEngine(
                 }
             }
         }.onFailure { e ->
-            Log.w(TAG, "bindDisplayFrameSink warning", e)
+            Log.w(TAG, "bindDisplayFrameSink warning", unwrapThrowable(e))
         }
     }
 
@@ -520,16 +525,21 @@ class J2meRuntimeEngine(
         }
 
         instance?.let { midlet ->
-            runCatching {
-                val destroyMethod = findMethodInHierarchy(
-                    midlet.javaClass,
-                    "destroyApp",
-                    Boolean::class.javaPrimitiveType!!
-                ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
-                destroyMethod.isAccessible = true
-                destroyMethod.invoke(midlet, true)
-            }.onFailure { e ->
-                Log.w(TAG, "destroyApp error", unwrapThrowable(e))
+            Thread({
+                runCatching {
+                    val destroyMethod = findMethodInHierarchy(
+                        midlet.javaClass,
+                        "destroyApp",
+                        Boolean::class.javaPrimitiveType!!
+                    ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
+                    destroyMethod.isAccessible = true
+                    destroyMethod.invoke(midlet, true)
+                }.onFailure { e ->
+                    Log.w(TAG, "destroyApp error", unwrapThrowable(e))
+                }
+            }, "J2meDestroyThread").apply {
+                isDaemon = true
+                start()
             }
         }
 
