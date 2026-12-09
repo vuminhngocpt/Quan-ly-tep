@@ -427,17 +427,30 @@ class J2meRuntimeEngine(
             methodName,
             Int::class.javaPrimitiveType!!
         )
+        var handledByKeyMethod = false
         if (keyMethod != null) {
             keyMethod.isAccessible = true
             keyMethod.invoke(currentScreen, keyCode)
+            handledByKeyMethod = true
         }
 
+        if ("keyPressed" == methodName && !handledByKeyMethod) {
+            runCatching {
+                val handleKeyMethod = displayCls.getMethod(
+                    "handleKeyOnCurrent",
+                    Int::class.javaPrimitiveType!!
+                )
+                handleKeyMethod.invoke(displayObj, keyCode)
+            }
+        }
+
+        val latestScreen = runCatching { getCurrent.invoke(displayObj) }.getOrNull() ?: currentScreen
         runCatching {
             val renderMethod = displayCls.getMethod(
                 "renderDisplayable",
                 Class.forName("javax.microedition.lcdui.Displayable")
             )
-            renderMethod.invoke(displayObj, currentScreen)
+            renderMethod.invoke(displayObj, latestScreen)
         }
     }
 
