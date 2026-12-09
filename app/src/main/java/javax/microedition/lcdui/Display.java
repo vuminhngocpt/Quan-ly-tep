@@ -217,7 +217,7 @@ public class Display {
             Method sizeMethod = form.getClass().getMethod("size");
             Object val = sizeMethod.invoke(form);
             if (val instanceof Integer) {
-                return (Integer) val;
+                return Math.max(0, (Integer) val);
             }
         } catch (Throwable ignored) {
         }
@@ -351,7 +351,6 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Displayable) failed for " + displayable.getClass().getName(), t);
-        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
@@ -377,6 +376,12 @@ public class Display {
             Method sizeMethod = form.getClass().getMethod("size");
             Method getMethod = form.getClass().getMethod("get", int.class);
             int count = (Integer) sizeMethod.invoke(form);
+            if (count > 0 && (activeIdx < 0 || activeIdx >= count)) {
+                activeIdx = 0;
+                synchronized (displayLock) {
+                    selectedFormIndex = 0;
+                }
+            }
             for (int i = 0; i < count && y < canvas.getHeight() - 24f; i++) {
                 Object item = getMethod.invoke(form, i);
                 if (item == null) continue;
@@ -437,7 +442,6 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Canvas) failed for " + canvas.getClass().getName(), t);
-        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
