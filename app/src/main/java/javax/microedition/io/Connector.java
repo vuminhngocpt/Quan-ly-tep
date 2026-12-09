@@ -8,8 +8,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Vector;
 import javax.microedition.io.file.FileConnection;
 
@@ -36,7 +42,10 @@ public class Connector {
 
     public static File getRootStorageDir() {
         if (rootStorageDir == null) {
-            File fallback = new File(System.getProperty("java.io.tmpdir", "/tmp"), "j2me_storage");
+            String sharedDir = System.getProperty("j2me.shared.dir");
+            File fallback = (sharedDir != null && !sharedDir.trim().isEmpty())
+                    ? new File(sharedDir.trim())
+                    : new File(System.getProperty("java.io.tmpdir", "/tmp"), "j2me_storage");
             if (!fallback.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 fallback.mkdirs();
@@ -48,7 +57,7 @@ public class Connector {
     }
 
     private static void ensureDefaultRootDirs(File base) {
-        File sdcardDir = new File(base, "sdcard");
+        File sdcardDir = new File(base, "SDCard");
         if (!sdcardDir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             sdcardDir.mkdirs();
@@ -78,29 +87,57 @@ public class Connector {
             }
             return new LocalFileConnection(target, trimmed, mode);
         }
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return new NetHttpConnection(trimmed, mode, timeouts);
+        }
         throw new ConnectionNotFoundException("Unsupported connection scheme: " + trimmed);
     }
 
     private static File resolveFileUri(String uriStr) throws IOException {
         File base = getRootStorageDir();
+        ensureDefaultRootDirs(base);
         try {
-            URI uri = URI.create(uriStr);
+            String withoutScheme = uriStr.substring("file://".length());
+            if (withoutScheme.isEmpty() || "/".equals(withoutScheme)) {
+                return new File(base, "SDCard").getCanonicalFile();
+            }
+
+            // Hỗ trợ cả dạng file:///SDCard/path và file://SDCard/path
+            String normalizedPath = withoutScheme.startsWith("/") ? withoutScheme : "/" + withoutScheme;
+            URI uri = URI.create("file://" + normalizedPath.replace(" ", "%20"));
             String path = uri.getPath();
             if (path == null || path.isEmpty() || "/".equals(path)) {
-                return base;
+                return new File(base, "SDCard").getCanonicalFile();
             }
+
             String relative = path.startsWith("/") ? path.substring(1) : path;
-            File resolved = new File(base, relative).getCanonicalFile();
-            File canonicalBase = base.getCanonicalFile();
-            String basePath = canonicalBase.getPath();
-            String prefix = basePath.endsWith(File.separator) ? basePath : basePath + File.separator;
-            String resolvedPath = resolved.getPath();
-            if (!resolvedPath.equals(basePath) && !resolvedPath.startsWith(prefix)) {
-                throw new SecurityException("Path traversal blocked: " + uriStr);
+            if ("sdcard".equalsIgnoreCase(relative) || relative.toLowerCase().startsWith("sdcard/")) {
+                String rest = relative.length() > 6 ? relative.substring(6) : "";
+                while (rest.startsWith("/")) {
+                    rest = rest.substring(1);
+                }
+                File sdcardRoot = new File(base, "SDCard");
+                relative = rest.isEmpty() ? "SDCard" : ("SDCard/" + rest);
+                File resolved = new File(base, relative).getCanonicalFile();
+                checkWithinBase(base, resolved, uriStr);
+                return resolved.exists() ? resolved : (rest.isEmpty() ? sdcardRoot.getCanonicalFile() : resolved);
             }
+
+            File resolved = new File(base, relative).getCanonicalFile();
+            checkWithinBase(base, resolved, uriStr);
             return resolved;
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid file URI: " + uriStr, e);
+        }
+    }
+
+    private static void checkWithinBase(File base, File resolved, String uriStr) throws IOException {
+        File canonicalBase = base.getCanonicalFile();
+        String basePath = canonicalBase.getPath();
+        String prefix = basePath.endsWith(File.separator) ? basePath : basePath + File.separator;
+        String resolvedPath = resolved.getPath();
+        if (!resolvedPath.equals(basePath) && !resolvedPath.startsWith(prefix)) {
+            throw new SecurityException("Path traversal blocked: " + uriStr);
         }
     }
 
@@ -114,36 +151,266 @@ public class Connector {
 
     public static InputStream openInputStream(String name) throws IOException {
         Connection c = open(name, READ, false);
-        try {
-            if (c instanceof InputConnection) {
-                return ((InputConnection) c).openInputStream();
-            }
-            if (c instanceof ContentConnection) {
-                return ((ContentConnection) c).openInputStream();
-            }
-            throw new IOException("Stream input not supported for: " + name);
-        } finally {
-            try {
-                c.close();
-            } catch (IOException ignored) {
-            }
+        if (c instanceof InputConnection) {
+            return ((InputConnection) c).openInputStream();
         }
+        if (c instanceof ContentConnection) {
+            return ((ContentConnection) c).openInputStream();
+        }
+        try {
+            c.close();
+        } catch (IOException ignored) {
+        }
+        throw new IOException("Stream input not supported for: " + name);
     }
 
     public static OutputStream openOutputStream(String name) throws IOException {
         Connection c = open(name, WRITE, false);
+        if (c instanceof OutputConnection) {
+            return ((OutputConnection) c).openOutputStream();
+        }
+        if (c instanceof ContentConnection) {
+            return ((ContentConnection) c).openOutputStream();
+        }
         try {
-            if (c instanceof OutputConnection) {
-                return ((OutputConnection) c).openOutputStream();
+            c.close();
+        } catch (IOException ignored) {
+        }
+        throw new IOException("Stream output not supported for: " + name);
+    }
+
+    private static final class NetHttpConnection implements HttpConnection {
+        private final String urlStr;
+        private final int mode;
+        private final HttpURLConnection conn;
+        private final Map<String, String> requestProps = new HashMap<>();
+        private String method = GET;
+        private boolean connected = false;
+        private volatile boolean closed = false;
+
+        NetHttpConnection(String urlStr, int mode, boolean timeouts) throws IOException {
+            this.urlStr = urlStr;
+            this.mode = mode;
+            URL url = new URL(urlStr);
+            this.conn = (HttpURLConnection) url.openConnection();
+            this.conn.setConnectTimeout(timeouts ? 15000 : 10000);
+            this.conn.setReadTimeout(timeouts ? 20000 : 15000);
+            this.conn.setInstanceFollowRedirects(true);
+            this.conn.setDoInput(true);
+        }
+
+        private void ensureOpen() throws IOException {
+            if (closed) {
+                throw new ConnectionClosedException("HttpConnection is closed");
             }
-            if (c instanceof ContentConnection) {
-                return ((ContentConnection) c).openOutputStream();
+        }
+
+        private void connectIfNeeded() throws IOException {
+            ensureOpen();
+            if (!connected) {
+                conn.setRequestMethod(method);
+                for (Map.Entry<String, String> entry : requestProps.entrySet()) {
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+                if (POST.equalsIgnoreCase(method) || mode == WRITE || mode == READ_WRITE) {
+                    if (POST.equalsIgnoreCase(method)) {
+                        conn.setDoOutput(true);
+                    }
+                }
+                conn.connect();
+                connected = true;
             }
-            throw new IOException("Stream output not supported for: " + name);
-        } finally {
+        }
+
+        @Override
+        public String getURL() {
+            return urlStr;
+        }
+
+        @Override
+        public String getProtocol() {
+            return conn.getURL().getProtocol();
+        }
+
+        @Override
+        public String getHost() {
+            return conn.getURL().getHost();
+        }
+
+        @Override
+        public String getFile() {
+            return conn.getURL().getFile();
+        }
+
+        @Override
+        public String getRef() {
+            return conn.getURL().getRef();
+        }
+
+        @Override
+        public String getQuery() {
+            return conn.getURL().getQuery();
+        }
+
+        @Override
+        public int getPort() {
+            int p = conn.getURL().getPort();
+            return p > 0 ? p : conn.getURL().getDefaultPort();
+        }
+
+        @Override
+        public String getRequestMethod() {
+            return method;
+        }
+
+        @Override
+        public void setRequestMethod(String method) throws IOException {
+            ensureOpen();
+            if (connected) {
+                throw new IOException("Cannot change request method after connect");
+            }
+            if (method == null || method.trim().isEmpty()) {
+                throw new IOException("Invalid HTTP method");
+            }
+            this.method = method.trim().toUpperCase();
+        }
+
+        @Override
+        public String getRequestProperty(String key) {
+            return key != null ? requestProps.get(key) : null;
+        }
+
+        @Override
+        public void setRequestProperty(String key, String value) throws IOException {
+            ensureOpen();
+            if (connected) {
+                throw new IOException("Cannot set request property after connect");
+            }
+            if (key != null && value != null) {
+                requestProps.put(key, value);
+            }
+        }
+
+        @Override
+        public int getResponseCode() throws IOException {
+            connectIfNeeded();
+            return conn.getResponseCode();
+        }
+
+        @Override
+        public String getResponseMessage() throws IOException {
+            connectIfNeeded();
+            return conn.getResponseMessage();
+        }
+
+        @Override
+        public long getExpiration() throws IOException {
+            connectIfNeeded();
+            return conn.getExpiration();
+        }
+
+        @Override
+        public long getDate() throws IOException {
+            connectIfNeeded();
+            return conn.getDate();
+        }
+
+        @Override
+        public long getLastModified() throws IOException {
+            connectIfNeeded();
+            return conn.getLastModified();
+        }
+
+        @Override
+        public String getHeaderField(String name) throws IOException {
+            connectIfNeeded();
+            return conn.getHeaderField(name);
+        }
+
+        @Override
+        public String getHeaderFieldInt(String name, int def) throws IOException {
+            String val = getHeaderField(name);
+            return val != null ? val : Integer.toString(def);
+        }
+
+        @Override
+        public long getHeaderFieldDate(String name, long def) throws IOException {
+            connectIfNeeded();
+            return conn.getHeaderFieldDate(name, def);
+        }
+
+        @Override
+        public String getHeaderField(int n) throws IOException {
+            connectIfNeeded();
+            return conn.getHeaderField(n);
+        }
+
+        @Override
+        public String getHeaderFieldKey(int n) throws IOException {
+            connectIfNeeded();
+            return conn.getHeaderFieldKey(n);
+        }
+
+        @Override
+        public String getType() {
+            return conn.getContentType();
+        }
+
+        @Override
+        public String getEncoding() {
+            return conn.getContentEncoding();
+        }
+
+        @Override
+        public long getLength() {
+            return conn.getContentLengthLong();
+        }
+
+        @Override
+        public InputStream openInputStream() throws IOException {
+            connectIfNeeded();
             try {
-                c.close();
-            } catch (IOException ignored) {
+                return conn.getInputStream();
+            } catch (IOException e) {
+                InputStream err = conn.getErrorStream();
+                if (err != null) return err;
+                throw e;
+            }
+        }
+
+        @Override
+        public DataInputStream openDataInputStream() throws IOException {
+            return new DataInputStream(openInputStream());
+        }
+
+        @Override
+        public OutputStream openOutputStream() throws IOException {
+            ensureOpen();
+            if (connected) {
+                throw new IOException("Already connected");
+            }
+            if (GET.equalsIgnoreCase(method)) {
+                method = POST;
+            }
+            conn.setDoOutput(true);
+            conn.setRequestMethod(method);
+            for (Map.Entry<String, String> entry : requestProps.entrySet()) {
+                conn.setRequestProperty(entry.getKey(), entry.getValue());
+            }
+            connected = true;
+            return conn.getOutputStream();
+        }
+
+        @Override
+        public DataOutputStream openDataOutputStream() throws IOException {
+            return new DataOutputStream(openOutputStream());
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!closed) {
+                closed = true;
+                conn.disconnect();
             }
         }
     }
@@ -408,7 +675,7 @@ public class Connector {
             if (byteOffset < 0L) {
                 throw new IllegalArgumentException("Negative byteOffset");
             }
-            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "rw")) {
+            try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
                 raf.setLength(byteOffset);
             }
         }
@@ -448,7 +715,7 @@ public class Connector {
 
         private void ensureOpen() throws IOException {
             if (closed) {
-                throw new IOException("Connection is closed");
+                throw new ConnectionClosedException("Connection is closed");
             }
         }
     }
