@@ -70,14 +70,17 @@ public class Display {
         if (width <= 0 || height <= 0) return;
         Displayable targetToRender;
         synchronized (displayLock) {
+            boolean sizeChanged = (this.screenWidth != width || this.screenHeight != height);
             this.screenWidth = width;
             this.screenHeight = height;
             targetToRender = this.current;
-            if (targetToRender != null) {
+            if (targetToRender != null && sizeChanged) {
                 targetToRender.setSize(width, height);
                 if (targetToRender instanceof Canvas) {
                     ((Canvas) targetToRender).setScreenSize(width, height);
                 }
+            } else {
+                targetToRender = null;
             }
         }
         if (targetToRender != null) {
@@ -133,6 +136,91 @@ public class Display {
     public Displayable getCurrent() {
         synchronized (displayLock) {
             return current;
+        }
+    }
+
+    public boolean handleKeyOnCurrent(int keyCode) {
+        Displayable target;
+        synchronized (displayLock) {
+            target = this.current;
+        }
+        if (target == null) return false;
+
+        if (target instanceof List) {
+            List list = (List) target;
+            int size = list.size();
+            int currentIdx = list.getSelectedIndex();
+            if (keyCode == -1 || keyCode == Canvas.UP) {
+                if (size > 0) {
+                    int nextIdx = (currentIdx <= 0) ? size - 1 : currentIdx - 1;
+                    list.setSelectedIndex(nextIdx, true);
+                    renderDisplayable(list);
+                }
+                return true;
+            } else if (keyCode == -2 || keyCode == Canvas.DOWN) {
+                if (size > 0) {
+                    int nextIdx = (currentIdx < 0 || currentIdx >= size - 1) ? 0 : currentIdx + 1;
+                    list.setSelectedIndex(nextIdx, true);
+                    renderDisplayable(list);
+                }
+                return true;
+            } else if (keyCode == -5 || keyCode == Canvas.FIRE || keyCode == '\n' || keyCode == '\r') {
+                Command selectCmd = List.SELECT_COMMAND;
+                if (selectCmd != null) {
+                    invokeCommandListener(target, selectCmd);
+                    return true;
+                }
+            }
+        }
+
+        if (keyCode == -6 || keyCode == -7) {
+            Command cmd = findSoftKeyCommand(target, keyCode == -6);
+            if (cmd != null) {
+                invokeCommandListener(target, cmd);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Command findSoftKeyCommand(Displayable target, boolean leftSoftKey) {
+        try {
+            Method getCommands = target.getClass().getMethod("getCommands");
+            Object result = getCommands.invoke(target);
+            if (result instanceof java.util.List) {
+                java.util.List<?> cmds = (java.util.List<?>) result;
+                for (Object item : cmds) {
+                    if (item instanceof Command) {
+                        Command c = (Command) item;
+                        int type = c.getCommandType();
+                        if (leftSoftKey && (type == Command.OK || type == Command.ITEM || type == Command.SCREEN)) {
+                            return c;
+                        }
+                        if (!leftSoftKey && (type == Command.BACK || type == Command.EXIT || type == Command.CANCEL)) {
+                            return c;
+                        }
+                    }
+                }
+                if (!cmds.isEmpty() && cmds.get(0) instanceof Command) {
+                    return (Command) cmds.get(0);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void invokeCommandListener(Displayable target, Command cmd) {
+        try {
+            Method getListener = target.getClass().getMethod("getCommandListener");
+            Object listener = getListener.invoke(target);
+            if (listener != null) {
+                Method action = listener.getClass().getMethod("commandAction", Command.class, Displayable.class);
+                action.setAccessible(true);
+                action.invoke(listener, cmd, target);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "invokeCommandListener failed", t);
         }
     }
 
@@ -210,6 +298,8 @@ public class Display {
                 if (text != null && !text.isEmpty()) {
                     drawWrappedText(androidCanvas, text, 16f, y, w - 32f, 20f, bodyPaint);
                 }
+            } else if (displayable instanceof Form) {
+                y = renderFormItems((Form) displayable, androidCanvas, y, w - 32f, bodyPaint);
             } else {
                 String extraText = invokeOptionalStringGetter(displayable, "getString");
                 if (extraText != null && !extraText.isEmpty()) {
@@ -228,6 +318,39 @@ public class Display {
                 }
             }
         }
+    }
+
+    private static float renderFormItems(
+            Form form,
+            android.graphics.Canvas canvas,
+            float startY,
+            float maxWidth,
+            Paint paint
+    ) {
+        float y = startY;
+        try {
+            Method sizeMethod = form.getClass().getMethod("size");
+            Method getMethod = form.getClass().getMethod("get", int.class);
+            int count = (Integer) sizeMethod.invoke(form);
+            for (int i = 0; i < count && y < canvas.getHeight() - 24f; i++) {
+                Object item = getMethod.invoke(form, i);
+                if (item == null) continue;
+                String label = invokeOptionalStringGetter(item, "getLabel");
+                String line = (label != null && !label.isEmpty()) ? label : item.getClass().getSimpleName();
+                if (item instanceof Gauge) {
+                    line += " [" + ((Gauge) item).getValue() + "/" + ((Gauge) item).getMaxValue() + "]";
+                } else if (item instanceof ChoiceGroup) {
+                    ChoiceGroup cg = (ChoiceGroup) item;
+                    int sel = cg.getSelectedIndex();
+                    if (sel >= 0 && sel < cg.size()) {
+                        line += ": " + cg.getString(sel);
+                    }
+                }
+                y = drawWrappedText(canvas, line, 16f, y, maxWidth, 20f, paint);
+            }
+        } catch (Throwable ignored) {
+        }
+        return y;
     }
 
     public void renderDisplayable(Canvas canvas) {
