@@ -7,6 +7,7 @@ public class StringItem extends Item {
 
     private String text;
     private int appearanceMode;
+    private Font font;
 
     public StringItem(String label, String text) {
         this(label, text, PLAIN);
@@ -28,5 +29,17 @@ public class StringItem extends Item {
 
     public int getAppearanceMode() {
         return appearanceMode;
+    }
+
+    public void setFont(Font font) {
+        this.font = font;
+    }
+
+    public Font getFont() {
+        return font != null ? font : Font.getDefaultFont();
+    }
+
+    public void setPreferredSize(int width, int height) {
+        // Stub preferred size for MIDP compatibility
     }
 }
