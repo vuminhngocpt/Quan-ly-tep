@@ -28,6 +28,7 @@ public class Display {
     private Displayable current;
     private int screenWidth = 240;
     private int screenHeight = 320;
+    private int selectedFormIndex = 0;
 
     private Display(MIDlet midlet, int initWidth, int initHeight) {
         this.midlet = midlet;
@@ -95,6 +96,7 @@ public class Display {
         synchronized (displayLock) {
             previous = this.current;
             this.current = nextDisplayable;
+            this.selectedFormIndex = 0;
             activeDisplay = this;
             w = this.screenWidth;
             h = this.screenHeight;
@@ -171,6 +173,33 @@ public class Display {
                     return true;
                 }
             }
+        } else if (target instanceof Form) {
+            int count = getFormItemCount((Form) target);
+            if (keyCode == -1 || keyCode == Canvas.UP) {
+                if (count > 0) {
+                    synchronized (displayLock) {
+                        selectedFormIndex = (selectedFormIndex <= 0) ? count - 1 : selectedFormIndex - 1;
+                    }
+                    renderDisplayable(target);
+                }
+                return true;
+            } else if (keyCode == -2 || keyCode == Canvas.DOWN) {
+                if (count > 0) {
+                    synchronized (displayLock) {
+                        selectedFormIndex = (selectedFormIndex < 0 || selectedFormIndex >= count - 1)
+                                ? 0
+                                : selectedFormIndex + 1;
+                    }
+                    renderDisplayable(target);
+                }
+                return true;
+            } else if (keyCode == -5 || keyCode == Canvas.FIRE || keyCode == '\n' || keyCode == '\r') {
+                Command cmd = findSoftKeyCommand(target, true);
+                if (cmd != null) {
+                    invokeCommandListener(target, cmd);
+                    return true;
+                }
+            }
         }
 
         if (keyCode == -6 || keyCode == -7) {
@@ -181,6 +210,18 @@ public class Display {
             }
         }
         return false;
+    }
+
+    private int getFormItemCount(Form form) {
+        try {
+            Method sizeMethod = form.getClass().getMethod("size");
+            Object val = sizeMethod.invoke(form);
+            if (val instanceof Integer) {
+                return (Integer) val;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     private Command findSoftKeyCommand(Displayable target, boolean leftSoftKey) {
@@ -320,7 +361,7 @@ public class Display {
         }
     }
 
-    private static float renderFormItems(
+    private float renderFormItems(
             Form form,
             android.graphics.Canvas canvas,
             float startY,
@@ -328,6 +369,10 @@ public class Display {
             Paint paint
     ) {
         float y = startY;
+        int activeIdx;
+        synchronized (displayLock) {
+            activeIdx = selectedFormIndex;
+        }
         try {
             Method sizeMethod = form.getClass().getMethod("size");
             Method getMethod = form.getClass().getMethod("get", int.class);
@@ -337,7 +382,12 @@ public class Display {
                 if (item == null) continue;
                 String label = invokeOptionalStringGetter(item, "getLabel");
                 String line = (label != null && !label.isEmpty()) ? label : item.getClass().getSimpleName();
-                if (item instanceof Gauge) {
+                if (item instanceof StringItem) {
+                    String txt = ((StringItem) item).getText();
+                    if (txt != null && !txt.isEmpty()) {
+                        line = line.isEmpty() ? txt : (line + ": " + txt);
+                    }
+                } else if (item instanceof Gauge) {
                     line += " [" + ((Gauge) item).getValue() + "/" + ((Gauge) item).getMaxValue() + "]";
                 } else if (item instanceof ChoiceGroup) {
                     ChoiceGroup cg = (ChoiceGroup) item;
@@ -345,11 +395,20 @@ public class Display {
                     if (sel >= 0 && sel < cg.size()) {
                         line += ": " + cg.getString(sel);
                     }
+                } else {
+                    String txt = invokeOptionalStringGetter(item, "getText");
+                    if (txt != null && !txt.isEmpty()) {
+                        line += ": " + txt;
+                    }
                 }
-                y = drawWrappedText(canvas, line, 16f, y, maxWidth, 20f, paint);
+                boolean isSelected = (i == activeIdx);
+                paint.setColor(isSelected ? Color.YELLOW : Color.WHITE);
+                String prefix = isSelected ? "> " : "  ";
+                y = drawWrappedText(canvas, prefix + line, 16f, y, maxWidth, 20f, paint);
             }
         } catch (Throwable ignored) {
         }
+        paint.setColor(Color.WHITE);
         return y;
     }
 
