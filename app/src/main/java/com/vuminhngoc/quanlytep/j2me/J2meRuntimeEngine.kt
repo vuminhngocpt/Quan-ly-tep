@@ -48,6 +48,9 @@ class J2meRuntimeEngine(
     @Volatile
     private var hasReceivedMidletFrame = false
 
+    @Volatile
+    private var hasFatalError = false
+
     private var frameBuffer: Bitmap? = null
 
     private fun createKeyExecutor(): ExecutorService {
@@ -67,8 +70,13 @@ class J2meRuntimeEngine(
 
     private fun unwrapThrowable(t: Throwable): Throwable {
         var cur: Throwable = t
-        while (cur is InvocationTargetException && cur.targetException != null) {
-            cur = cur.targetException!!
+        while (true) {
+            val next = when (cur) {
+                is InvocationTargetException -> cur.targetException
+                else -> cur.cause
+            }
+            if (next == null || next === cur) break
+            cur = next
         }
         return cur
     }
@@ -89,46 +97,56 @@ class J2meRuntimeEngine(
         }
     }
 
-    private fun targetWidth(): Int = session.screenWidth.coerceAtLeast(240).coerceAtMost(1280)
+    private fun targetWidth(): Int = session.screenWidth.coerceIn(240, 1280)
 
-    private fun targetHeight(): Int = session.screenHeight.coerceAtLeast(320).coerceAtMost(1280)
+    private fun targetHeight(): Int = session.screenHeight.coerceIn(320, 1280)
 
-    private fun ensureFrameBuffer(): Bitmap? {
-        synchronized(lock) {
-            if (isStopping.get()) return null
-            val w = targetWidth()
-            val h = targetHeight()
-            val current = frameBuffer
-            if (current != null && !current.isRecycled && current.width == w && current.height == h) {
-                return current
-            }
-            if (current != null && !current.isRecycled) {
-                runCatching { current.recycle() }
-            }
-            val created = runCatching {
-                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            }.getOrNull()
-            frameBuffer = created
-            return created
+    private fun ensureFrameBufferLocked(): Bitmap? {
+        if (isStopping.get()) return null
+        val w = targetWidth()
+        val h = targetHeight()
+        val current = frameBuffer
+        if (current != null && !current.isRecycled && current.width == w && current.height == h) {
+            return current
         }
+        if (current != null && !current.isRecycled) {
+            runCatching { current.recycle() }
+        }
+        val created = runCatching {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+        frameBuffer = created
+        return created
     }
 
     private fun postUi(action: () -> Unit) {
         if (isStopping.get()) return
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        val wrapped = {
             if (!isStopping.get()) {
                 runCatching(action)
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            wrapped()
         } else {
-            mainHandler.post {
-                if (!isStopping.get()) {
-                    runCatching(action)
-                }
-            }
+            mainHandler.post(wrapped)
+        }
+    }
+
+    private fun reportFailure(prefix: String, rawErr: Throwable, logMessage: String) {
+        val unwrapped = unwrapThrowable(rawErr)
+        Log.e(TAG, logMessage, unwrapped)
+        hasFatalError = true
+        val errText = formatError(rawErr)
+        postUi {
+            isRunning = false
+            screenBitmap = null
+            runtimeStatus = "$prefix ($errText)"
         }
     }
 
     private fun bindDisplayFrameSink(midlet: Any? = null) {
+        if (isStopping.get() || hasFatalError) return
         runCatching {
             val displayCls = Class.forName("javax.microedition.lcdui.Display")
             val w = targetWidth()
@@ -140,8 +158,7 @@ class J2meRuntimeEngine(
 
             if (setFrameSinkMethod != null) {
                 val sink = java.util.function.Consumer<Bitmap> { bmp ->
-                    if (bmp != null && !isStopping.get()) {
-                        hasReceivedMidletFrame = true
+                    if (bmp != null && !isStopping.get() && !hasFatalError) {
                         renderFrame(bmp)
                     }
                 }
@@ -193,6 +210,7 @@ class J2meRuntimeEngine(
         if (isRunning) return
         isStopping.set(false)
         hasReceivedMidletFrame = false
+        hasFatalError = false
         ensureKeyExecutor()
 
         Thread({
@@ -205,13 +223,19 @@ class J2meRuntimeEngine(
                 }
                 runCatching {
                     System.setProperty("j2me.rms.dir", rmsFolder.absolutePath)
+                    System.setProperty("j2me.shared.dir", storage.sharedStorageDir().absolutePath)
                     System.setProperty("microedition.platform", "NokiaE72-1/054.005")
                     System.setProperty("microedition.locale", "vi-VN")
+                }
+
+                runCatching {
+                    storage.saveSession(session, incrementLaunch = true)
                 }
 
                 bindDisplayFrameSink()
 
                 if (!jarFile.exists() || !jarFile.isFile) {
+                    hasFatalError = true
                     postUi {
                         isRunning = false
                         runtimeStatus = "Không tìm thấy tệp JAR: ${jarFile.name}"
@@ -220,7 +244,7 @@ class J2meRuntimeEngine(
                 }
 
                 postUi {
-                    if (!isStopping.get()) {
+                    if (!hasFatalError) {
                         runtimeStatus = "Đang nạp MIDlet: ${jarFile.name}"
                     }
                 }
@@ -236,7 +260,7 @@ class J2meRuntimeEngine(
 
                 loadResult.onSuccess { instance ->
                     synchronized(lock) {
-                        if (isStopping.get()) return@onSuccess
+                        if (isStopping.get() || hasFatalError) return@onSuccess
                         midletInstance = instance
                     }
 
@@ -247,65 +271,57 @@ class J2meRuntimeEngine(
                     bindDisplayFrameSink(instance)
 
                     postUi {
-                        if (!isStopping.get()) {
+                        if (!hasFatalError) {
                             runtimeStatus = "Đang khởi động MIDlet: ${jarFile.name}"
                         }
                     }
 
                     var startFailed = false
-                    runCatching {
+                    try {
                         val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
                             ?: instance.javaClass.getDeclaredMethod("startApp")
                         startAppMethod.isAccessible = true
                         startAppMethod.invoke(instance)
-                    }.onFailure { rawErr ->
+                    } catch (rawErr: Throwable) {
                         startFailed = true
-                        val unwrapped = unwrapThrowable(rawErr)
-                        Log.e(TAG, "startApp failed for ${jarFile.name}", unwrapped)
-                        val errText = formatError(rawErr)
-                        postUi {
-                            isRunning = false
-                            runtimeStatus = "Lỗi startApp ($errText)"
-                        }
+                        reportFailure(
+                            prefix = "Lỗi startApp",
+                            rawErr = rawErr,
+                            logMessage = "startApp failed for ${jarFile.name}"
+                        )
                     }
 
-                    if (!startFailed && !isStopping.get()) {
+                    if (!startFailed && !isStopping.get() && !hasFatalError) {
                         bindDisplayFrameSink(instance)
                     }
 
-                    if (!startFailed && !hasReceivedMidletFrame && !isStopping.get()) {
+                    if (!startFailed && !hasReceivedMidletFrame && !isStopping.get() && !hasFatalError) {
                         renderBootSplash()
                     }
 
-                    if (!startFailed && !isStopping.get()) {
+                    if (!startFailed && !isStopping.get() && !hasFatalError) {
                         postUi {
-                            if (!isStopping.get()) {
+                            if (!hasFatalError) {
                                 isRunning = true
-                                runtimeStatus = if (hasReceivedMidletFrame) {
-                                    "Đang chạy: ${jarFile.name}"
-                                } else {
-                                    "MIDlet đã khởi động (${jarFile.name}) — chờ vẽ khung hình"
+                                if (!hasReceivedMidletFrame) {
+                                    runtimeStatus = "MIDlet đã khởi động (${jarFile.name}) — chờ vẽ khung hình"
                                 }
                             }
                         }
                     }
                 }.onFailure { rawErr ->
-                    val unwrapped = unwrapThrowable(rawErr)
-                    Log.e(TAG, "loadMidletInstance failed for ${jarFile.name}", unwrapped)
-                    val errText = formatError(rawErr)
-                    postUi {
-                        isRunning = false
-                        runtimeStatus = "Không nạp được MIDlet ($errText)"
-                    }
+                    reportFailure(
+                        prefix = "Không nạp được MIDlet",
+                        rawErr = rawErr,
+                        logMessage = "loadMidletInstance failed for ${jarFile.name}"
+                    )
                 }
             } catch (rawErr: Throwable) {
-                val unwrapped = unwrapThrowable(rawErr)
-                Log.e(TAG, "J2ME runtime fatal error for ${jarFile.name}", unwrapped)
-                val errText = formatError(rawErr)
-                postUi {
-                    isRunning = false
-                    runtimeStatus = "Lỗi máy ảo J2ME ($errText)"
-                }
+                reportFailure(
+                    prefix = "Lỗi máy ảo J2ME",
+                    rawErr = rawErr,
+                    logMessage = "J2ME runtime fatal error for ${jarFile.name}"
+                )
             } finally {
                 runCatching {
                     Thread.currentThread().contextClassLoader = previousLoader
@@ -313,38 +329,32 @@ class J2meRuntimeEngine(
             }
         }, "J2meRuntimeThread").apply {
             uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, throwable ->
-                val unwrapped = unwrapThrowable(throwable)
-                Log.e(TAG, "Uncaught exception in J2meRuntimeThread", unwrapped)
-                val errText = formatError(throwable)
-                postUi {
-                    if (!isStopping.get()) {
-                        isRunning = false
-                        runtimeStatus = "Lỗi luồng MIDlet ($errText)"
-                    }
-                }
+                reportFailure(
+                    prefix = "Lỗi luồng MIDlet",
+                    rawErr = throwable,
+                    logMessage = "Uncaught exception in J2meRuntimeThread"
+                )
             }
             start()
         }
     }
 
     fun dispatchKeyDown(key: NokiaE72Key, useSecondary: Boolean) {
-        if (isStopping.get()) return
+        if (isStopping.get() || hasFatalError) return
         val instance = midletInstance ?: return
         val executor = ensureKeyExecutor()
         runCatching {
             executor.execute {
-                if (isStopping.get()) return@execute
-                runCatching {
+                if (isStopping.get() || hasFatalError) return@execute
+                try {
                     val targetCode = resolveKeyCode(key, useSecondary)
                     invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
-                }.onFailure { rawErr ->
+                } catch (rawErr: Throwable) {
                     val unwrapped = unwrapThrowable(rawErr)
                     Log.e(TAG, "keyPressed error (code=${key.keyCode})", unwrapped)
                     val errText = formatError(rawErr)
                     postUi {
-                        if (!isStopping.get()) {
-                            runtimeStatus = "Lỗi phím ($errText)"
-                        }
+                        runtimeStatus = "Lỗi phím ($errText)"
                     }
                 }
             }
@@ -352,23 +362,21 @@ class J2meRuntimeEngine(
     }
 
     fun dispatchKeyUp(key: NokiaE72Key, useSecondary: Boolean) {
-        if (isStopping.get()) return
+        if (isStopping.get() || hasFatalError) return
         val instance = midletInstance ?: return
         val executor = ensureKeyExecutor()
         runCatching {
             executor.execute {
-                if (isStopping.get()) return@execute
-                runCatching {
+                if (isStopping.get() || hasFatalError) return@execute
+                try {
                     val targetCode = resolveKeyCode(key, useSecondary)
                     invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
-                }.onFailure { rawErr ->
+                } catch (rawErr: Throwable) {
                     val unwrapped = unwrapThrowable(rawErr)
                     Log.e(TAG, "keyReleased error (code=${key.keyCode})", unwrapped)
                     val errText = formatError(rawErr)
                     postUi {
-                        if (!isStopping.get()) {
-                            runtimeStatus = "Lỗi phím ($errText)"
-                        }
+                        runtimeStatus = "Lỗi phím ($errText)"
                     }
                 }
             }
@@ -407,7 +415,7 @@ class J2meRuntimeEngine(
         val currentScreen = getCurrent.invoke(displayObj)
         if (currentScreen == null) {
             postUi {
-                if (!isStopping.get() && !hasReceivedMidletFrame) {
+                if (!hasReceivedMidletFrame && !hasFatalError) {
                     runtimeStatus = "Chưa có màn hình MIDlet (Display.getCurrent() = null)"
                 }
             }
@@ -434,14 +442,14 @@ class J2meRuntimeEngine(
     }
 
     fun renderFrame(bitmap: Bitmap) {
-        if (isStopping.get() || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+        if (isStopping.get() || hasFatalError || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
         val snapshot = runCatching {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }.getOrNull() ?: return
 
         hasReceivedMidletFrame = true
         postUi {
-            if (!isStopping.get()) {
+            if (!hasFatalError) {
                 screenBitmap = snapshot
                 runtimeStatus = "Đang chạy: ${jarFile.name}"
             }
@@ -450,8 +458,8 @@ class J2meRuntimeEngine(
 
     private fun renderBootSplash() {
         synchronized(lock) {
-            if (isStopping.get() || hasReceivedMidletFrame) return
-            val buf = ensureFrameBuffer() ?: return
+            if (isStopping.get() || hasReceivedMidletFrame || hasFatalError) return
+            val buf = ensureFrameBufferLocked() ?: return
             if (buf.isRecycled) return
             val snapshot = runCatching {
                 val canvas = Canvas(buf)
@@ -466,7 +474,7 @@ class J2meRuntimeEngine(
             }.getOrNull() ?: return
 
             postUi {
-                if (!isStopping.get() && !hasReceivedMidletFrame) {
+                if (!hasReceivedMidletFrame && !hasFatalError) {
                     screenBitmap = snapshot
                 }
             }
