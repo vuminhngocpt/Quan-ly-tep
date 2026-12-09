@@ -47,16 +47,20 @@ public abstract class Canvas extends Displayable {
 
     protected Canvas() {
         super();
+        super.setSize(this.width, this.height);
     }
 
+    @Override
     public int getWidth() {
         return width;
     }
 
+    @Override
     public int getHeight() {
         return height;
     }
 
+    @Override
     public void setScreenSize(int newWidth, int newHeight) {
         int nextW = newWidth > 0 ? newWidth : this.width;
         int nextH = newHeight > 0 ? newHeight : this.height;
@@ -65,10 +69,12 @@ public abstract class Canvas extends Displayable {
         }
         this.width = nextW;
         this.height = nextH;
+        super.setSize(nextW, nextH);
         sizeChanged(nextW, nextH);
         requestRenderIfCurrent();
     }
 
+    @Override
     protected void sizeChanged(int w, int h) {
     }
 
@@ -217,7 +223,7 @@ public abstract class Canvas extends Displayable {
             case GAME_D:
                 return '9';
             default:
-                return 0;
+                throw new IllegalArgumentException("Invalid gameAction: " + gameAction);
         }
     }
 
@@ -242,6 +248,21 @@ public abstract class Canvas extends Displayable {
         requestRenderIfCurrent();
     }
 
+    public void dispatchKeyPressed(int keyCode) {
+        keyPressed(keyCode);
+        requestRenderIfCurrent();
+    }
+
+    public void dispatchKeyReleased(int keyCode) {
+        keyReleased(keyCode);
+        requestRenderIfCurrent();
+    }
+
+    public void dispatchKeyRepeated(int keyCode) {
+        keyRepeated(keyCode);
+        requestRenderIfCurrent();
+    }
+
     public void dispatchPointerPress(int x, int y) {
         pointerPressed(x, y);
         requestRenderIfCurrent();
@@ -255,6 +276,14 @@ public abstract class Canvas extends Displayable {
     public void dispatchPointerDrag(int x, int y) {
         pointerDragged(x, y);
         requestRenderIfCurrent();
+    }
+
+    void notifyShown() {
+        showNotify();
+    }
+
+    void notifyHidden() {
+        hideNotify();
     }
 
     private void requestRenderIfCurrent() {
@@ -272,14 +301,14 @@ public abstract class Canvas extends Displayable {
         try {
             paint(g);
         } finally {
-            IN_PAINT.set(Boolean.FALSE);
+            IN_PAINT.remove();
         }
         if (pendingRepaint.getAndSet(false) && Boolean.FALSE.equals(REPASS_IN_PROGRESS.get())) {
             REPASS_IN_PROGRESS.set(Boolean.TRUE);
             try {
                 requestRenderIfCurrent();
             } finally {
-                REPASS_IN_PROGRESS.set(Boolean.FALSE);
+                REPASS_IN_PROGRESS.remove();
             }
         }
     }
