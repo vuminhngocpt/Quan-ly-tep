@@ -1,10 +1,14 @@
 package javax.microedition.lcdui;
 
 import java.util.ArrayList;
-import java.util.ListIterator;
 
 public class List extends Screen implements Choice {
     public static final Command SELECT_COMMAND = new Command("Select", Command.SCREEN, 0);
+
+    public static final int EXCLUSIVE = Choice.EXCLUSIVE;
+    public static final int MULTIPLE = Choice.MULTIPLE;
+    public static final int IMPLICIT = Choice.IMPLICIT;
+    public static final int POPUP = Choice.POPUP;
 
     private final int listType;
     private final java.util.List<String> labels = new ArrayList<String>();
@@ -28,6 +32,10 @@ public class List extends Screen implements Choice {
         }
     }
 
+    public int getType() {
+        return listType;
+    }
+
     @Override
     public int size() {
         return labels.size();
@@ -35,16 +43,25 @@ public class List extends Screen implements Choice {
 
     @Override
     public String getString(int elementNum) {
+        if (elementNum < 0 || elementNum >= labels.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
         return labels.get(elementNum);
     }
 
     @Override
     public Image getImage(int elementNum) {
+        if (elementNum < 0 || elementNum >= icons.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
         return icons.get(elementNum);
     }
 
     @Override
     public void set(int elementNum, String stringPart, Image imagePart) {
+        if (elementNum < 0 || elementNum >= labels.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
         labels.set(elementNum, stringPart != null ? stringPart : "");
         icons.set(elementNum, imagePart);
     }
@@ -53,22 +70,39 @@ public class List extends Screen implements Choice {
     public int append(String stringPart, Image imagePart) {
         labels.add(stringPart != null ? stringPart : "");
         icons.add(imagePart);
-        selected.add(labels.size() == 1);
+        boolean isFirst = selected.isEmpty();
+        boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
+        selected.add(singleChoice && isFirst);
         return labels.size() - 1;
     }
 
     @Override
     public void insert(int elementNum, String stringPart, Image imagePart) {
+        if (elementNum < 0 || elementNum > labels.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
         labels.add(elementNum, stringPart != null ? stringPart : "");
         icons.add(elementNum, imagePart);
-        selected.add(elementNum, false);
+        boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
+        boolean selectNew = singleChoice && selected.isEmpty();
+        selected.add(elementNum, selectNew);
     }
 
     @Override
     public void delete(int elementNum) {
+        if (elementNum < 0 || elementNum >= labels.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
+        boolean wasSelected = Boolean.TRUE.equals(selected.get(elementNum));
         labels.remove(elementNum);
         icons.remove(elementNum);
         selected.remove(elementNum);
+
+        boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
+        if (singleChoice && wasSelected && !selected.isEmpty()) {
+            int fallback = Math.min(elementNum, selected.size() - 1);
+            setSelectedIndex(fallback, true);
+        }
     }
 
     @Override
@@ -81,9 +115,17 @@ public class List extends Screen implements Choice {
     @Override
     public void setSelectedIndex(int elementNum, boolean sel) {
         if (elementNum < 0 || elementNum >= selected.size()) return;
-        if (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP) {
-            for (int i = 0; i < selected.size(); i++) {
-                selected.set(i, i == elementNum && sel);
+        boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
+        if (singleChoice) {
+            if (sel) {
+                for (int i = 0; i < selected.size(); i++) {
+                    selected.set(i, i == elementNum);
+                }
+            } else if (Boolean.TRUE.equals(selected.get(elementNum)) && selected.size() > 1) {
+                int fallback = (elementNum == 0) ? 1 : 0;
+                for (int i = 0; i < selected.size(); i++) {
+                    selected.set(i, i == fallback);
+                }
             }
         } else {
             selected.set(elementNum, sel);
@@ -101,6 +143,53 @@ public class List extends Screen implements Choice {
             if (Boolean.TRUE.equals(selected.get(i))) return i;
         }
         return labels.isEmpty() ? -1 : 0;
+    }
+
+    @Override
+    public int getSelectedFlags(boolean[] selectedArray) {
+        if (selectedArray == null) {
+            throw new NullPointerException("selectedArray is null");
+        }
+        int limit = Math.min(selectedArray.length, selected.size());
+        for (int i = 0; i < limit; i++) {
+            selectedArray[i] = Boolean.TRUE.equals(selected.get(i));
+        }
+        for (int i = limit; i < selectedArray.length; i++) {
+            selectedArray[i] = false;
+        }
+        int count = 0;
+        for (Boolean b : selected) {
+            if (Boolean.TRUE.equals(b)) count++;
+        }
+        return count;
+    }
+
+    @Override
+    public void setSelectedFlags(boolean[] selectedArray) {
+        if (selectedArray == null) {
+            throw new NullPointerException("selectedArray is null");
+        }
+        int limit = Math.min(selectedArray.length, selected.size());
+        boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
+        if (singleChoice) {
+            int chosen = -1;
+            for (int i = 0; i < limit; i++) {
+                if (selectedArray[i]) {
+                    chosen = i;
+                    break;
+                }
+            }
+            if (chosen < 0 && !selected.isEmpty()) {
+                chosen = 0;
+            }
+            for (int i = 0; i < selected.size(); i++) {
+                selected.set(i, i == chosen);
+            }
+        } else {
+            for (int i = 0; i < limit; i++) {
+                selected.set(i, selectedArray[i]);
+            }
+        }
     }
 
     public void setSelectCommand(Command command) {
