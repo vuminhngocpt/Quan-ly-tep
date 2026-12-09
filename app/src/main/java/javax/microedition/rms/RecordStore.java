@@ -17,6 +17,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class RecordStore {
+    public static final int AUTHMODE_PRIVATE = 0;
+    public static final int AUTHMODE_ANY = 1;
+
     private static final int MAGIC = 0x4A32524D; // "J2RM"
     private static final int VERSION = 1;
     private static final ConcurrentHashMap<String, RecordStore> STORES = new ConcurrentHashMap<String, RecordStore>();
@@ -31,7 +34,7 @@ public class RecordStore {
     private RecordStore(String name, File storeFile) throws RecordStoreException {
         this.name = name;
         this.storeFile = storeFile;
-        if (storeFile != null && storeFile.exists()) {
+        if (storeFile != null && storeFile.exists() && storeFile.length() > 0L) {
             loadFromDisk();
         } else {
             saveToDiskQuietly();
@@ -71,6 +74,15 @@ public class RecordStore {
         RecordStore created = new RecordStore(recordStoreName, file);
         RecordStore prev = STORES.putIfAbsent(recordStoreName, created);
         return prev != null ? prev : created;
+    }
+
+    public static RecordStore openRecordStore(
+            String recordStoreName,
+            boolean createIfNecessary,
+            int authmode,
+            boolean writable
+    ) throws RecordStoreException {
+        return openRecordStore(recordStoreName, createIfNecessary);
     }
 
     public static void deleteRecordStore(String recordStoreName) throws RecordStoreException {
@@ -209,7 +221,7 @@ public class RecordStore {
             byte[] src = records.get(recordId);
             byte[] data = src != null ? src : new byte[0];
             if (buffer == null || offset < 0 || offset + data.length > buffer.length) {
-                throw new ArrayIndexOutOfBoundsException("Buffer too small or invalid offset");
+                throw new RecordStoreException("Buffer too small or invalid offset");
             }
             System.arraycopy(data, 0, buffer, offset, data.length);
             return data.length;
@@ -227,6 +239,12 @@ public class RecordStore {
             lastModified = System.currentTimeMillis();
             saveToDiskQuietly();
         }
+    }
+
+    public void addRecordListener(RecordListener listener) {
+    }
+
+    public void removeRecordListener(RecordListener listener) {
     }
 
     public RecordEnumeration enumerateRecords(
@@ -267,10 +285,7 @@ public class RecordStore {
 
             @Override
             public byte[] nextRecord() throws InvalidRecordIDException, RecordStoreException {
-                if (!hasNextElement()) {
-                    throw new InvalidRecordIDException("No more records");
-                }
-                return getRecord(ids[cursor++]);
+                return getRecord(nextRecordId());
             }
 
             @Override
@@ -278,15 +293,16 @@ public class RecordStore {
                 if (!hasNextElement()) {
                     throw new InvalidRecordIDException("No more records");
                 }
-                return ids[cursor++];
+                Integer id = ids[cursor++];
+                if (id == null) {
+                    throw new InvalidRecordIDException("Enumeration destroyed");
+                }
+                return id;
             }
 
             @Override
             public byte[] previousRecord() throws InvalidRecordIDException, RecordStoreException {
-                if (!hasPreviousElement()) {
-                    throw new InvalidRecordIDException("No previous records");
-                }
-                return getRecord(ids[--cursor]);
+                return getRecord(previousRecordId());
             }
 
             @Override
@@ -294,17 +310,21 @@ public class RecordStore {
                 if (!hasPreviousElement()) {
                     throw new InvalidRecordIDException("No previous records");
                 }
-                return ids[--cursor];
+                Integer id = ids[--cursor];
+                if (id == null) {
+                    throw new InvalidRecordIDException("Enumeration destroyed");
+                }
+                return id;
             }
 
             @Override
             public boolean hasNextElement() {
-                return cursor < ids.length;
+                return cursor >= 0 && cursor < ids.length && ids[cursor] != null;
             }
 
             @Override
             public boolean hasPreviousElement() {
-                return cursor > 0;
+                return cursor > 0 && cursor - 1 < ids.length && ids[cursor - 1] != null;
             }
 
             @Override
@@ -329,6 +349,7 @@ public class RecordStore {
             @Override
             public void destroy() {
                 Arrays.fill(ids, null);
+                cursor = 0;
             }
         };
     }
