@@ -33,4 +33,16 @@ public abstract class Item {
     public int getLayout() {
         return layout;
     }
+
+    public void setPreferredSize(int width, int height) {
+        // Stub preferred size for MIDP compatibility
+    }
+
+    public int getPreferredWidth() {
+        return -1;
+    }
+
+    public int getPreferredHeight() {
+        return -1;
+    }
 }
