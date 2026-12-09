@@ -28,9 +28,9 @@ public final class Font {
     private final Paint measurePaint;
 
     private Font(int face, int style, int size) {
-        this.face = normalizeFace(face);
-        this.style = normalizeStyle(style);
-        this.size = normalizeSize(size);
+        this.face = face;
+        this.style = style;
+        this.size = size;
         this.measurePaint = createMeasurePaint(this.face, this.style, this.size);
     }
 
