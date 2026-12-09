@@ -283,10 +283,13 @@ public abstract class Canvas extends Displayable {
     }
 
     private void requestRenderIfCurrent() {
-        Display display = Display.getActiveDisplay();
-        if (display == null) return;
-        if (display.getCurrent() == this) {
-            display.renderDisplayable(this);
+        try {
+            Display display = Display.getActiveDisplay();
+            if (display == null) return;
+            if (display.getCurrent() == this) {
+                display.renderDisplayable(this);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
