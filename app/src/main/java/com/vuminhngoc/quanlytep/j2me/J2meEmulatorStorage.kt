@@ -13,8 +13,8 @@ data class J2meSavedSession(
     val jarPath: String,
     val lastLaunchedEpochMs: Long,
     val launchCount: Int,
-    val screenWidth: Int = 320,
-    val screenHeight: Int = 240,
+    val screenWidth: Int = 240,
+    val screenHeight: Int = 320,
     val e72KeypadEnabled: Boolean = true,
     val e72CompactLayout: Boolean = false,
     val rmsStores: Map<String, List<String>> = emptyMap(),
@@ -170,8 +170,8 @@ class J2meEmulatorStorage(private val context: Context) {
                     jarPath = obj.optString("jarPath", jarPath),
                     lastLaunchedEpochMs = obj.optLong("lastLaunchedEpochMs", 0L).coerceAtLeast(0L),
                     launchCount = obj.optInt("launchCount", 0).coerceAtLeast(0),
-                    screenWidth = obj.optInt("screenWidth", 320).coerceIn(96, 4096),
-                    screenHeight = obj.optInt("screenHeight", 240).coerceIn(96, 4096),
+                    screenWidth = obj.optInt("screenWidth", 240).coerceIn(96, 4096),
+                    screenHeight = obj.optInt("screenHeight", 320).coerceIn(96, 4096),
                     e72KeypadEnabled = obj.optBoolean("e72KeypadEnabled", true),
                     e72CompactLayout = obj.optBoolean("e72CompactLayout", false),
                     rmsStores = rmsMap,
@@ -238,6 +238,23 @@ class J2meEmulatorStorage(private val context: Context) {
             } else {
                 current.add(recordValue)
             }
+            val updated = session.copy(rmsStores = session.rmsStores + (cleanStore to current.toList()))
+            val saved = saveSession(updated, incrementLaunch = false)
+            syncRmsStoreFile(saved.jarId, cleanStore, current)
+            return saved
+        }
+    }
+
+    fun deleteRmsRecord(
+        session: J2meSavedSession,
+        storeName: String,
+        recordIndex: Int
+    ): J2meSavedSession {
+        val cleanStore = storeName.trim().ifBlank { "default_rms" }
+        synchronized(ioLock) {
+            val current = session.rmsStores[cleanStore].orEmpty().toMutableList()
+            if (recordIndex !in current.indices) return session
+            current.removeAt(recordIndex)
             val updated = session.copy(rmsStores = session.rmsStores + (cleanStore to current.toList()))
             val saved = saveSession(updated, incrementLaunch = false)
             syncRmsStoreFile(saved.jarId, cleanStore, current)
