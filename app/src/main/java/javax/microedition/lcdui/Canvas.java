@@ -47,7 +47,6 @@ public abstract class Canvas extends Displayable {
 
     protected Canvas() {
         super();
-        super.setSize(this.width, this.height);
     }
 
     @Override
@@ -60,7 +59,6 @@ public abstract class Canvas extends Displayable {
         return height;
     }
 
-    @Override
     public void setScreenSize(int newWidth, int newHeight) {
         int nextW = newWidth > 0 ? newWidth : this.width;
         int nextH = newHeight > 0 ? newHeight : this.height;
@@ -69,12 +67,10 @@ public abstract class Canvas extends Displayable {
         }
         this.width = nextW;
         this.height = nextH;
-        super.setSize(nextW, nextH);
         sizeChanged(nextW, nextH);
         requestRenderIfCurrent();
     }
 
-    @Override
     protected void sizeChanged(int w, int h) {
     }
 
