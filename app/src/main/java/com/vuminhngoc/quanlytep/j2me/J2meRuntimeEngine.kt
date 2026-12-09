@@ -85,9 +85,11 @@ class J2meRuntimeEngine(
         val root = unwrapThrowable(rawErr)
         val detail = root.localizedMessage ?: root.message
         val causeMsg = root.cause?.localizedMessage ?: root.cause?.message
-        val topFrame = root.stackTrace.firstOrNull()?.let { frame ->
-            "${frame.className.substringAfterLast('.')}.${frame.methodName}:${frame.lineNumber}"
-        }
+        val traceSummary = root.stackTrace
+            .take(3)
+            .joinToString(" <- ") { frame ->
+                "${frame.className.substringAfterLast('.')}.${frame.methodName}:${frame.lineNumber}"
+            }
 
         val base = when {
             !detail.isNullOrBlank() && !causeMsg.isNullOrBlank() && detail != causeMsg ->
@@ -99,7 +101,7 @@ class J2meRuntimeEngine(
             else ->
                 root.javaClass.simpleName
         }
-        return if (topFrame != null) "$base @ $topFrame" else base
+        return if (traceSummary.isNotBlank()) "$base @ [$traceSummary]" else base
     }
 
     private fun targetWidth(): Int = session.screenWidth.coerceIn(240, 1280)
@@ -150,13 +152,10 @@ class J2meRuntimeEngine(
         }
     }
 
-    private fun bindDisplayFrameSink(midlet: Any? = null) {
+    private fun installFrameSinkOnly() {
         if (isStopping.get() || hasFatalError) return
         runCatching {
             val displayCls = Class.forName("javax.microedition.lcdui.Display")
-            val w = targetWidth()
-            val h = targetHeight()
-
             val setFrameSinkMethod = runCatching {
                 displayCls.getMethod("setFrameSink", java.util.function.Consumer::class.java)
             }.getOrNull()
@@ -169,6 +168,17 @@ class J2meRuntimeEngine(
                 }
                 setFrameSinkMethod.invoke(null, sink)
             }
+        }.onFailure { e ->
+            Log.w(TAG, "installFrameSinkOnly warning", unwrapThrowable(e))
+        }
+    }
+
+    private fun syncDisplayAfterStart(midlet: Any? = null) {
+        if (isStopping.get() || hasFatalError) return
+        runCatching {
+            val displayCls = Class.forName("javax.microedition.lcdui.Display")
+            val w = targetWidth()
+            val h = targetHeight()
 
             var activeDisplay = runCatching {
                 displayCls.getMethod("getActiveDisplay").invoke(null)
@@ -207,7 +217,7 @@ class J2meRuntimeEngine(
                 }
             }
         }.onFailure { e ->
-            Log.w(TAG, "bindDisplayFrameSink warning", unwrapThrowable(e))
+            Log.w(TAG, "syncDisplayAfterStart warning", unwrapThrowable(e))
         }
     }
 
@@ -237,7 +247,7 @@ class J2meRuntimeEngine(
                     storage.saveSession(session, incrementLaunch = true)
                 }
 
-                bindDisplayFrameSink()
+                installFrameSinkOnly()
 
                 if (!jarFile.exists() || !jarFile.isFile) {
                     hasFatalError = true
@@ -273,7 +283,7 @@ class J2meRuntimeEngine(
                         Thread.currentThread().contextClassLoader = instance.javaClass.classLoader
                     }
 
-                    bindDisplayFrameSink(instance)
+                    installFrameSinkOnly()
 
                     postUi {
                         if (!hasFatalError) {
@@ -297,7 +307,7 @@ class J2meRuntimeEngine(
                     }
 
                     if (!startFailed && !isStopping.get() && !hasFatalError) {
-                        bindDisplayFrameSink(instance)
+                        syncDisplayAfterStart(instance)
                     }
 
                     if (!startFailed && !hasReceivedMidletFrame && !isStopping.get() && !hasFatalError) {
@@ -526,24 +536,33 @@ class J2meRuntimeEngine(
 
         instance?.let { midlet ->
             Thread({
-                runCatching {
-                    val destroyMethod = findMethodInHierarchy(
-                        midlet.javaClass,
-                        "destroyApp",
-                        Boolean::class.javaPrimitiveType!!
-                    ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
-                    destroyMethod.isAccessible = true
-                    destroyMethod.invoke(midlet, true)
-                }.onFailure { e ->
-                    Log.w(TAG, "destroyApp error", unwrapThrowable(e))
+                try {
+                    runCatching {
+                        val destroyMethod = findMethodInHierarchy(
+                            midlet.javaClass,
+                            "destroyApp",
+                            Boolean::class.javaPrimitiveType!!
+                        ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
+                        destroyMethod.isAccessible = true
+                        destroyMethod.invoke(midlet, true)
+                    }.onFailure { e ->
+                        Log.w(TAG, "destroyApp error", unwrapThrowable(e))
+                    }
+                } finally {
+                    synchronized(lock) {
+                        frameBuffer?.let { buf ->
+                            if (!buf.isRecycled) {
+                                runCatching { buf.recycle() }
+                            }
+                        }
+                        frameBuffer = null
+                    }
                 }
             }, "J2meDestroyThread").apply {
                 isDaemon = true
                 start()
             }
-        }
-
-        synchronized(lock) {
+        } ?: synchronized(lock) {
             frameBuffer?.let { buf ->
                 if (!buf.isRecycled) {
                     runCatching { buf.recycle() }
