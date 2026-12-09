@@ -4,14 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class ChoiceGroup extends Item implements Choice {
-    public static final int EXCLUSIVE = 1;
-    public static final int MULTIPLE = 2;
-    public static final int IMPLICIT = 3;
-    public static final int POPUP = 4;
+    public static final int EXCLUSIVE = Choice.EXCLUSIVE;
+    public static final int MULTIPLE = Choice.MULTIPLE;
+    public static final int IMPLICIT = Choice.IMPLICIT;
+    public static final int POPUP = Choice.POPUP;
 
-    public static final int TEXT_WRAP_DEFAULT = 0;
-    public static final int TEXT_WRAP_ON = 1;
-    public static final int TEXT_WRAP_OFF = 2;
+    public static final int TEXT_WRAP_DEFAULT = Choice.TEXT_WRAP_DEFAULT;
+    public static final int TEXT_WRAP_ON = Choice.TEXT_WRAP_ON;
+    public static final int TEXT_WRAP_OFF = Choice.TEXT_WRAP_OFF;
 
     private static final int DEFAULT_FONT_POLICY = 0;
 
@@ -21,6 +21,7 @@ public class ChoiceGroup extends Item implements Choice {
     private final List<Image> images = new ArrayList<>();
     private final List<Boolean> selectedFlags = new ArrayList<>();
     private final List<Integer> fontPolicies = new ArrayList<>();
+    private final List<Font> elementFonts = new ArrayList<>();
 
     public ChoiceGroup(String label, int choiceType) {
         super(label);
@@ -42,10 +43,12 @@ public class ChoiceGroup extends Item implements Choice {
     }
 
     public String getString(int elementNum) {
+        checkIndex(elementNum, strings.size());
         return strings.get(elementNum);
     }
 
     public Image getImage(int elementNum) {
+        checkIndex(elementNum, images.size());
         return images.get(elementNum);
     }
 
@@ -56,21 +59,37 @@ public class ChoiceGroup extends Item implements Choice {
         boolean selectInitial = (choiceType == EXCLUSIVE || choiceType == POPUP) && idx == 0;
         selectedFlags.add(selectInitial);
         fontPolicies.add(DEFAULT_FONT_POLICY);
+        elementFonts.add(null);
         return idx;
     }
 
     public void insert(int elementNum, String stringPart, Image imagePart) {
+        if (elementNum < 0 || elementNum > strings.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
+        boolean singleChoice = (choiceType == EXCLUSIVE || choiceType == POPUP);
+        boolean selectNew = singleChoice && selectedFlags.isEmpty();
         strings.add(elementNum, stringPart != null ? stringPart : "");
         images.add(elementNum, imagePart);
-        selectedFlags.add(elementNum, false);
+        selectedFlags.add(elementNum, selectNew);
         fontPolicies.add(elementNum, DEFAULT_FONT_POLICY);
+        elementFonts.add(elementNum, null);
     }
 
     public void delete(int elementNum) {
+        checkIndex(elementNum, strings.size());
+        boolean wasSelected = Boolean.TRUE.equals(selectedFlags.get(elementNum));
         strings.remove(elementNum);
         images.remove(elementNum);
         selectedFlags.remove(elementNum);
         fontPolicies.remove(elementNum);
+        elementFonts.remove(elementNum);
+
+        boolean singleChoice = (choiceType == EXCLUSIVE || choiceType == POPUP);
+        if (singleChoice && wasSelected && !selectedFlags.isEmpty()) {
+            int fallback = Math.min(elementNum, selectedFlags.size() - 1);
+            setSelectedIndex(fallback, true);
+        }
     }
 
     public void deleteAll() {
@@ -78,9 +97,11 @@ public class ChoiceGroup extends Item implements Choice {
         images.clear();
         selectedFlags.clear();
         fontPolicies.clear();
+        elementFonts.clear();
     }
 
     public void set(int elementNum, String stringPart, Image imagePart) {
+        checkIndex(elementNum, strings.size());
         strings.set(elementNum, stringPart != null ? stringPart : "");
         images.set(elementNum, imagePart);
     }
@@ -89,12 +110,12 @@ public class ChoiceGroup extends Item implements Choice {
         if (elementNum < 0 || elementNum >= selectedFlags.size()) {
             return false;
         }
-        return selectedFlags.get(elementNum);
+        return Boolean.TRUE.equals(selectedFlags.get(elementNum));
     }
 
     public int getSelectedIndex() {
         for (int i = 0; i < selectedFlags.size(); i++) {
-            if (selectedFlags.get(i)) {
+            if (Boolean.TRUE.equals(selectedFlags.get(i))) {
                 return i;
             }
         }
@@ -103,12 +124,12 @@ public class ChoiceGroup extends Item implements Choice {
 
     public int getSelectedFlags(boolean[] selectedArray_return) {
         if (selectedArray_return == null) {
-            return 0;
+            throw new NullPointerException("selectedArray_return is null");
         }
         int limit = Math.min(selectedArray_return.length, selectedFlags.size());
         int selectedCount = 0;
         for (int i = 0; i < limit; i++) {
-            boolean sel = selectedFlags.get(i);
+            boolean sel = Boolean.TRUE.equals(selectedFlags.get(i));
             selectedArray_return[i] = sel;
             if (sel) {
                 selectedCount++;
@@ -129,8 +150,11 @@ public class ChoiceGroup extends Item implements Choice {
                 for (int i = 0; i < selectedFlags.size(); i++) {
                     selectedFlags.set(i, i == elementNum);
                 }
-            } else {
-                selectedFlags.set(elementNum, false);
+            } else if (Boolean.TRUE.equals(selectedFlags.get(elementNum)) && selectedFlags.size() > 1) {
+                int fallback = (elementNum == 0) ? 1 : 0;
+                for (int i = 0; i < selectedFlags.size(); i++) {
+                    selectedFlags.set(i, i == fallback);
+                }
             }
         } else {
             selectedFlags.set(elementNum, selected);
@@ -139,22 +163,24 @@ public class ChoiceGroup extends Item implements Choice {
 
     public void setSelectedFlags(boolean[] selectedArray) {
         if (selectedArray == null) {
-            return;
+            throw new NullPointerException("selectedArray is null");
         }
+        int limit = Math.min(selectedArray.length, selectedFlags.size());
         if (choiceType == EXCLUSIVE || choiceType == POPUP) {
             int chosen = -1;
-            int limit = Math.min(selectedArray.length, selectedFlags.size());
             for (int i = 0; i < limit; i++) {
                 if (selectedArray[i]) {
                     chosen = i;
                     break;
                 }
             }
+            if (chosen < 0 && !selectedFlags.isEmpty()) {
+                chosen = 0;
+            }
             for (int i = 0; i < selectedFlags.size(); i++) {
                 selectedFlags.set(i, i == chosen);
             }
         } else {
-            int limit = Math.min(selectedArray.length, selectedFlags.size());
             for (int i = 0; i < limit; i++) {
                 selectedFlags.set(i, selectedArray[i]);
             }
@@ -170,10 +196,19 @@ public class ChoiceGroup extends Item implements Choice {
     }
 
     public void setFont(int elementNum, Font font) {
-        // Stub font setter for MIDP compatibility
+        checkIndex(elementNum, elementFonts.size());
+        elementFonts.set(elementNum, font);
     }
 
     public Font getFont(int elementNum) {
-        return Font.getDefaultFont();
+        checkIndex(elementNum, elementFonts.size());
+        Font f = elementFonts.get(elementNum);
+        return f != null ? f : Font.getDefaultFont();
+    }
+
+    private static void checkIndex(int index, int size) {
+        if (index < 0 || index >= size) {
+            throw new IndexOutOfBoundsException("Index " + index + " out of bounds for size " + size);
+        }
     }
 }
