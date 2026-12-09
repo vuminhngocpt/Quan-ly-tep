@@ -4,6 +4,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class ChoiceGroup extends Item implements Choice {
+    public static final int EXCLUSIVE = 1;
+    public static final int MULTIPLE = 2;
+    public static final int IMPLICIT = 3;
+    public static final int POPUP = 4;
+
+    public static final int TEXT_WRAP_DEFAULT = 0;
+    public static final int TEXT_WRAP_ON = 1;
+    public static final int TEXT_WRAP_OFF = 2;
+
+    private static final int DEFAULT_FONT_POLICY = 0;
+
     private int choiceType;
     private int fitPolicy = TEXT_WRAP_DEFAULT;
     private final List<String> strings = new ArrayList<>();
@@ -44,7 +55,7 @@ public class ChoiceGroup extends Item implements Choice {
         images.add(imagePart);
         boolean selectInitial = (choiceType == EXCLUSIVE || choiceType == POPUP) && idx == 0;
         selectedFlags.add(selectInitial);
-        fontPolicies.add(FONT_STATIC_TEXT);
+        fontPolicies.add(DEFAULT_FONT_POLICY);
         return idx;
     }
 
@@ -52,7 +63,7 @@ public class ChoiceGroup extends Item implements Choice {
         strings.add(elementNum, stringPart != null ? stringPart : "");
         images.add(elementNum, imagePart);
         selectedFlags.add(elementNum, false);
-        fontPolicies.add(elementNum, FONT_STATIC_TEXT);
+        fontPolicies.add(elementNum, DEFAULT_FONT_POLICY);
     }
 
     public void delete(int elementNum) {
