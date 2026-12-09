@@ -1,5 +1,7 @@
 package javax.microedition.lcdui;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public abstract class Canvas extends Displayable {
     public static final int UP = 1;
     public static final int DOWN = 6;
@@ -41,7 +43,7 @@ public abstract class Canvas extends Displayable {
     private volatile int width = 240;
     private volatile int height = 320;
     private volatile boolean fullScreenMode = false;
-    private volatile boolean pendingRepaint = false;
+    private final AtomicBoolean pendingRepaint = new AtomicBoolean(false);
 
     protected Canvas() {
         super();
@@ -55,9 +57,19 @@ public abstract class Canvas extends Displayable {
         return height;
     }
 
-    public void setScreenSize(int width, int height) {
-        if (width > 0) this.width = width;
-        if (height > 0) this.height = height;
+    public void setScreenSize(int newWidth, int newHeight) {
+        int nextW = newWidth > 0 ? newWidth : this.width;
+        int nextH = newHeight > 0 ? newHeight : this.height;
+        if (nextW == this.width && nextH == this.height) {
+            return;
+        }
+        this.width = nextW;
+        this.height = nextH;
+        sizeChanged(nextW, nextH);
+        requestRenderIfCurrent();
+    }
+
+    protected void sizeChanged(int w, int h) {
     }
 
     public void setFullScreenMode(boolean mode) {
@@ -161,6 +173,7 @@ public abstract class Canvas extends Displayable {
             case -5:
             case '5':
             case '\n':
+            case '\r':
                 return FIRE;
             case '1':
             case 'q':
@@ -212,9 +225,9 @@ public abstract class Canvas extends Displayable {
         repaint(0, 0, getWidth(), getHeight());
     }
 
-    public void repaint(int x, int y, int width, int height) {
+    public void repaint(int x, int y, int clipWidth, int clipHeight) {
         if (Boolean.TRUE.equals(IN_PAINT.get())) {
-            pendingRepaint = true;
+            pendingRepaint.set(true);
             return;
         }
         requestRenderIfCurrent();
@@ -222,10 +235,10 @@ public abstract class Canvas extends Displayable {
 
     public void serviceRepaints() {
         if (Boolean.TRUE.equals(IN_PAINT.get())) {
-            pendingRepaint = true;
+            pendingRepaint.set(true);
             return;
         }
-        pendingRepaint = false;
+        pendingRepaint.set(false);
         requestRenderIfCurrent();
     }
 
@@ -240,14 +253,13 @@ public abstract class Canvas extends Displayable {
     void invokePaint(Graphics g) {
         if (g == null) return;
         IN_PAINT.set(Boolean.TRUE);
-        pendingRepaint = false;
+        pendingRepaint.set(false);
         try {
             paint(g);
         } finally {
             IN_PAINT.set(Boolean.FALSE);
         }
-        if (pendingRepaint && Boolean.FALSE.equals(REPASS_IN_PROGRESS.get())) {
-            pendingRepaint = false;
+        if (pendingRepaint.getAndSet(false) && Boolean.FALSE.equals(REPASS_IN_PROGRESS.get())) {
             REPASS_IN_PROGRESS.set(Boolean.TRUE);
             try {
                 requestRenderIfCurrent();
