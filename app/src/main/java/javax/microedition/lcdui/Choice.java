@@ -21,4 +21,6 @@ public interface Choice {
     void setSelectedIndex(int elementNum, boolean selected);
     boolean isSelected(int elementNum);
     int getSelectedIndex();
+    int getSelectedFlags(boolean[] selectedArray_return);
+    void setSelectedFlags(boolean[] selectedArray);
 }
