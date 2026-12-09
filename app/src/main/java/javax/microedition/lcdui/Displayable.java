@@ -19,6 +19,7 @@ public abstract class Displayable {
 
     public void setTitle(String title) {
         this.title = title;
+        requestRepaintIfShown();
     }
 
     public String getTitle() {
@@ -91,8 +92,19 @@ public abstract class Displayable {
         return commandListener;
     }
 
+    public void invokeCommand(Command cmd) {
+        if (cmd == null) {
+            return;
+        }
+        CommandListener listener = this.commandListener;
+        if (listener != null) {
+            listener.commandAction(cmd, this);
+        }
+    }
+
     public void setTicker(Ticker ticker) {
         this.ticker = ticker;
+        requestRepaintIfShown();
     }
 
     public Ticker getTicker() {
@@ -100,5 +112,16 @@ public abstract class Displayable {
     }
 
     protected void sizeChanged(int w, int h) {
+    }
+
+    private void requestRepaintIfShown() {
+        if (this instanceof Canvas) {
+            ((Canvas) this).repaint();
+            return;
+        }
+        Display display = Display.getActiveDisplay();
+        if (display != null && display.getCurrent() == this) {
+            display.renderDisplayable(this);
+        }
     }
 }
