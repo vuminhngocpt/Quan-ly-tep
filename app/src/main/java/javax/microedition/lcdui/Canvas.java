@@ -86,6 +86,56 @@ public abstract class Canvas extends Displayable {
         return true;
     }
 
+    public String getKeyName(int keyCode) {
+        switch (keyCode) {
+            case -1:
+                return "Up";
+            case -2:
+                return "Down";
+            case -3:
+                return "Left";
+            case -4:
+                return "Right";
+            case -5:
+                return "Select";
+            case -6:
+                return "Soft1";
+            case -7:
+                return "Soft2";
+            case -8:
+                return "Clear";
+            case KEY_NUM0:
+                return "0";
+            case KEY_NUM1:
+                return "1";
+            case KEY_NUM2:
+                return "2";
+            case KEY_NUM3:
+                return "3";
+            case KEY_NUM4:
+                return "4";
+            case KEY_NUM5:
+                return "5";
+            case KEY_NUM6:
+                return "6";
+            case KEY_NUM7:
+                return "7";
+            case KEY_NUM8:
+                return "8";
+            case KEY_NUM9:
+                return "9";
+            case KEY_STAR:
+                return "*";
+            case KEY_POUND:
+                return "#";
+            default:
+                if (keyCode > 0 && keyCode < 127 && !Character.isISOControl(keyCode)) {
+                    return String.valueOf((char) keyCode);
+                }
+                return "Key " + keyCode;
+        }
+    }
+
     public int getGameAction(int keyCode) {
         switch (keyCode) {
             case -1:
