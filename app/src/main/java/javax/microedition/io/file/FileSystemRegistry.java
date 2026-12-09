@@ -39,6 +39,7 @@ public class FileSystemRegistry {
             snapshot = LISTENERS.toArray(new FileSystemListener[0]);
         }
         for (FileSystemListener listener : snapshot) {
+            if (listener == null) continue;
             try {
                 listener.rootChanged(state, rootName);
             } catch (Throwable ignored) {
