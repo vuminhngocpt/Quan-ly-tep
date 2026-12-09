@@ -21,10 +21,13 @@ public class ImageItem extends Item {
     }
 
     public ImageItem(String label, Image img, int layout, String altText, int appearanceMode) {
-        setLabel(label);
+        super(label);
         this.img = img;
         setLayout(layout);
         this.altText = altText;
+        if (appearanceMode != PLAIN && appearanceMode != HYPERLINK && appearanceMode != BUTTON) {
+            throw new IllegalArgumentException("Invalid appearanceMode: " + appearanceMode);
+        }
         this.appearanceMode = appearanceMode;
     }
 
@@ -40,8 +43,8 @@ public class ImageItem extends Item {
         return altText;
     }
 
-    public void setAltText(String text) {
-        this.altText = text;
+    public void setAltText(String altText) {
+        this.altText = altText;
     }
 
     public int getAppearanceMode() {
