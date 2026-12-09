@@ -1,6 +1,7 @@
 package javax.microedition.lcdui;
 
 import java.util.Date;
+import java.util.TimeZone;
 
 public class DateField extends Item {
     public static final int DATE = 1;
@@ -9,11 +10,17 @@ public class DateField extends Item {
 
     private Date date;
     private int inputMode;
+    private TimeZone timeZone;
 
     public DateField(String label, int mode) {
-        setLabel(label);
-        this.inputMode = mode;
-        this.date = new Date();
+        this(label, mode, null);
+    }
+
+    public DateField(String label, int mode, TimeZone timeZone) {
+        super(label);
+        setInputMode(mode);
+        this.timeZone = (timeZone != null) ? timeZone : TimeZone.getDefault();
+        this.date = null;
     }
 
     public Date getDate() {
@@ -29,6 +36,13 @@ public class DateField extends Item {
     }
 
     public void setInputMode(int mode) {
+        if (mode != DATE && mode != TIME && mode != DATE_TIME) {
+            throw new IllegalArgumentException("Invalid input mode: " + mode);
+        }
         this.inputMode = mode;
+    }
+
+    public TimeZone getTimeZone() {
+        return timeZone;
     }
 }
