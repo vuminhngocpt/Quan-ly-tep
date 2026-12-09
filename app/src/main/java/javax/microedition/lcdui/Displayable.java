@@ -1,15 +1,18 @@
 package javax.microedition.lcdui;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public abstract class Displayable {
-    private String title;
-    private int width = 240;
-    private int height = 320;
-    private final List<Object> commands = new ArrayList<Object>();
-    private Object commandListener;
-    private Object ticker;
+    private final Object lock = new Object();
+    private final List<Command> commands = new ArrayList<>();
+
+    private volatile String title;
+    private volatile int width = 240;
+    private volatile int height = 320;
+    private volatile CommandListener commandListener;
+    private volatile Ticker ticker;
 
     protected Displayable() {
     }
@@ -33,46 +36,66 @@ public abstract class Displayable {
     public void setSize(int width, int height) {
         int newW = width > 0 ? width : this.width;
         int newH = height > 0 ? height : this.height;
-        if (newW != this.width || newH != this.height) {
-            this.width = newW;
-            this.height = newH;
-            sizeChanged(this.width, this.height);
+        boolean changed = false;
+        synchronized (lock) {
+            if (newW != this.width || newH != this.height) {
+                this.width = newW;
+                this.height = newH;
+                changed = true;
+            }
+        }
+        if (changed) {
+            sizeChanged(newW, newH);
         }
     }
 
     public boolean isShown() {
         Display display = Display.getActiveDisplay();
         if (display == null) {
-            return true;
+            return false;
         }
         return display.getCurrent() == this;
     }
 
-    public void addCommand(Object cmd) {
-        if (cmd != null && !commands.contains(cmd)) {
-            commands.add(cmd);
+    public void addCommand(Command cmd) {
+        if (cmd == null) {
+            return;
+        }
+        synchronized (lock) {
+            if (!commands.contains(cmd)) {
+                commands.add(cmd);
+            }
         }
     }
 
-    public void removeCommand(Object cmd) {
-        if (cmd != null) {
+    public void removeCommand(Command cmd) {
+        if (cmd == null) {
+            return;
+        }
+        synchronized (lock) {
             commands.remove(cmd);
         }
     }
 
-    public void setCommandListener(Object listener) {
+    public List<Command> getCommands() {
+        synchronized (lock) {
+            return Collections.unmodifiableList(new ArrayList<>(commands));
+        }
+    }
+
+    public void setCommandListener(CommandListener listener) {
         this.commandListener = listener;
     }
 
-    public Object getCommandListener() {
+    public CommandListener getCommandListener() {
         return commandListener;
     }
 
-    public void setTicker(Object ticker) {
+    public void setTicker(Ticker ticker) {
         this.ticker = ticker;
     }
 
-    public Object getTicker() {
+    public Ticker getTicker() {
         return ticker;
     }
 
