@@ -368,20 +368,36 @@ public class Graphics {
 
     public void drawRGB(int[] rgbData, int offset, int scanlength, int x, int y,
                         int width, int height, boolean processAlpha) {
-        if (canvas == null || rgbData == null || width <= 0 || height <= 0 || scanlength <= 0) return;
-        if (offset < 0 || offset + (long) (height - 1) * scanlength + width > rgbData.length) return;
+        if (canvas == null || rgbData == null || width <= 0 || height <= 0 || scanlength == 0) return;
+        long rowSpan = (long) (height - 1) * scanlength;
+        long minIndex = (long) offset + Math.min(0L, rowSpan);
+        long maxIndex = (long) offset + Math.max(0L, rowSpan) + width - 1L;
+        if (minIndex < 0L || maxIndex >= rgbData.length) return;
+
         Bitmap bmp = null;
         try {
-            int[] pixels = rgbData;
-            if (!processAlpha) {
-                pixels = new int[rgbData.length];
-                for (int i = 0; i < rgbData.length; i++) {
-                    pixels[i] = 0xFF000000 | rgbData[i];
+            int[] pixels;
+            int outOffset;
+            if (scanlength > 0 && processAlpha) {
+                pixels = rgbData;
+                outOffset = offset;
+            } else {
+                int absScan = Math.abs(scanlength);
+                pixels = new int[width * height];
+                for (int row = 0; row < height; row++) {
+                    int srcRowStart = offset + row * scanlength;
+                    int dstRowStart = row * width;
+                    for (int col = 0; col < width; col++) {
+                        int argb = rgbData[srcRowStart + col];
+                        pixels[dstRowStart + col] = processAlpha ? argb : (0xFF000000 | argb);
+                    }
                 }
+                scanlength = width;
+                outOffset = 0;
             }
             bmp = Bitmap.createBitmap(
                     pixels,
-                    offset,
+                    outOffset,
                     scanlength,
                     width,
                     height,
