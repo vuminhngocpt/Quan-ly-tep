@@ -70,7 +70,7 @@ public class List extends Screen implements Choice {
     public int append(String stringPart, Image imagePart) {
         labels.add(stringPart != null ? stringPart : "");
         icons.add(imagePart);
-        boolean isFirst = selected.isEmpty();
+        boolean isFirst = selected.size() == 1;
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
         selected.add(singleChoice && isFirst);
         return labels.size() - 1;
@@ -81,11 +81,11 @@ public class List extends Screen implements Choice {
         if (elementNum < 0 || elementNum > labels.size()) {
             throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
         }
+        boolean wasEmpty = selected.isEmpty();
         labels.add(elementNum, stringPart != null ? stringPart : "");
         icons.add(elementNum, imagePart);
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
-        boolean selectNew = singleChoice && selected.isEmpty();
-        selected.add(elementNum, selectNew);
+        selected.add(elementNum, singleChoice && wasEmpty);
     }
 
     @Override
@@ -150,11 +150,13 @@ public class List extends Screen implements Choice {
         if (selectedArray == null) {
             throw new NullPointerException("selectedArray is null");
         }
-        int limit = Math.min(selectedArray.length, selected.size());
-        for (int i = 0; i < limit; i++) {
+        if (selectedArray.length < selected.size()) {
+            throw new IllegalArgumentException("selectedArray length is smaller than List size");
+        }
+        for (int i = 0; i < selected.size(); i++) {
             selectedArray[i] = Boolean.TRUE.equals(selected.get(i));
         }
-        for (int i = limit; i < selectedArray.length; i++) {
+        for (int i = selected.size(); i < selectedArray.length; i++) {
             selectedArray[i] = false;
         }
         int count = 0;
@@ -169,11 +171,13 @@ public class List extends Screen implements Choice {
         if (selectedArray == null) {
             throw new NullPointerException("selectedArray is null");
         }
-        int limit = Math.min(selectedArray.length, selected.size());
+        if (selectedArray.length < selected.size()) {
+            throw new IllegalArgumentException("selectedArray length is smaller than List size");
+        }
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
         if (singleChoice) {
             int chosen = -1;
-            for (int i = 0; i < limit; i++) {
+            for (int i = 0; i < selected.size(); i++) {
                 if (selectedArray[i]) {
                     chosen = i;
                     break;
@@ -186,7 +190,7 @@ public class List extends Screen implements Choice {
                 selected.set(i, i == chosen);
             }
         } else {
-            for (int i = 0; i < limit; i++) {
+            for (int i = 0; i < selected.size(); i++) {
                 selected.set(i, selectedArray[i]);
             }
         }
