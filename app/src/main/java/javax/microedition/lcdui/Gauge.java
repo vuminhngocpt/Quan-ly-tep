@@ -12,7 +12,7 @@ public class Gauge extends Item {
     private boolean interactive;
 
     public Gauge(String label, boolean interactive, int maxValue, int initialValue) {
-        setLabel(label);
+        super(label);
         this.interactive = interactive;
         setMaxValue(maxValue);
         setValue(initialValue);
