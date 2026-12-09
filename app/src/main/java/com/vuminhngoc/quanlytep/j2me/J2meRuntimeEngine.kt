@@ -339,7 +339,7 @@ class J2meRuntimeEngine(
                     invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
                 }.onFailure { rawErr ->
                     val unwrapped = unwrapThrowable(rawErr)
-                    Log.e(TAG, "keyPressed error (key=${key.label}, code=${key.keyCode})", unwrapped)
+                    Log.e(TAG, "keyPressed error (code=${key.keyCode})", unwrapped)
                     val errText = formatError(rawErr)
                     postUi {
                         if (!isStopping.get()) {
@@ -363,7 +363,7 @@ class J2meRuntimeEngine(
                     invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
                 }.onFailure { rawErr ->
                     val unwrapped = unwrapThrowable(rawErr)
-                    Log.e(TAG, "keyReleased error (key=${key.label}, code=${key.keyCode})", unwrapped)
+                    Log.e(TAG, "keyReleased error (code=${key.keyCode})", unwrapped)
                     val errText = formatError(rawErr)
                     postUi {
                         if (!isStopping.get()) {
