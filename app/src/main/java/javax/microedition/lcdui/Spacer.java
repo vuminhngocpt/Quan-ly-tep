@@ -5,12 +5,16 @@ public class Spacer extends Item {
     private int minHeight;
 
     public Spacer(int minWidth, int minHeight) {
+        super(null);
         setMinimumSize(minWidth, minHeight);
     }
 
     public void setMinimumSize(int minWidth, int minHeight) {
-        this.minWidth = Math.max(0, minWidth);
-        this.minHeight = Math.max(0, minHeight);
+        if (minWidth < 0 || minHeight < 0) {
+            throw new IllegalArgumentException("Spacer dimensions cannot be negative");
+        }
+        this.minWidth = minWidth;
+        this.minHeight = minHeight;
     }
 
     public int getMinWidth() {
@@ -19,5 +23,12 @@ public class Spacer extends Item {
 
     public int getMinHeight() {
         return minHeight;
+    }
+
+    @Override
+    public void setLabel(String label) {
+        if (label != null) {
+            throw new IllegalStateException("Spacer cannot have a label");
+        }
     }
 }
