@@ -104,9 +104,9 @@ public class Display {
 
         if (previous != null && previous != nextDisplayable && previous instanceof Canvas) {
             try {
-                ((Canvas) previous).hideNotify();
+                ((Canvas) previous).notifyHidden();
             } catch (Throwable t) {
-                Log.w(TAG, "hideNotify failed", t);
+                Log.w(TAG, "notifyHidden failed", t);
             }
         }
 
@@ -116,9 +116,9 @@ public class Display {
                 Canvas canvas = (Canvas) nextDisplayable;
                 canvas.setScreenSize(w, h);
                 try {
-                    canvas.showNotify();
+                    canvas.notifyShown();
                 } catch (Throwable t) {
-                    Log.w(TAG, "showNotify failed", t);
+                    Log.w(TAG, "notifyShown failed", t);
                 }
                 renderDisplayable(canvas);
             } else {
