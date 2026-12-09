@@ -6,12 +6,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,6 +22,10 @@ class J2meRuntimeEngine(
     private val session: J2meSavedSession,
     private val storage: J2meEmulatorStorage
 ) {
+    companion object {
+        private const val TAG = "J2meRuntimeEngine"
+    }
+
     var screenBitmap by mutableStateOf<Bitmap?>(null)
         private set
 
@@ -30,11 +36,11 @@ class J2meRuntimeEngine(
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val keyExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "J2meKeyThread").apply { isDaemon = true }
-    }
     private val lock = Any()
     private val isStopping = AtomicBoolean(false)
+
+    @Volatile
+    private var keyExecutor: ExecutorService = createKeyExecutor()
 
     @Volatile
     private var midletInstance: Any? = null
@@ -43,6 +49,21 @@ class J2meRuntimeEngine(
     private var hasReceivedMidletFrame = false
 
     private var frameBuffer: Bitmap? = null
+
+    private fun createKeyExecutor(): ExecutorService {
+        return Executors.newSingleThreadExecutor { r ->
+            Thread(r, "J2meKeyThread").apply { isDaemon = true }
+        }
+    }
+
+    private fun ensureKeyExecutor(): ExecutorService {
+        synchronized(lock) {
+            if (keyExecutor.isShutdown || keyExecutor.isTerminated) {
+                keyExecutor = createKeyExecutor()
+            }
+            return keyExecutor
+        }
+    }
 
     private fun unwrapThrowable(t: Throwable): Throwable {
         var cur: Throwable = t
@@ -95,7 +116,9 @@ class J2meRuntimeEngine(
     private fun postUi(action: () -> Unit) {
         if (isStopping.get()) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            runCatching(action)
+            if (!isStopping.get()) {
+                runCatching(action)
+            }
         } else {
             mainHandler.post {
                 if (!isStopping.get()) {
@@ -161,6 +184,8 @@ class J2meRuntimeEngine(
                     }
                 }
             }
+        }.onFailure { e ->
+            Log.w(TAG, "bindDisplayFrameSink warning", e)
         }
     }
 
@@ -168,6 +193,7 @@ class J2meRuntimeEngine(
         if (isRunning) return
         isStopping.set(false)
         hasReceivedMidletFrame = false
+        ensureKeyExecutor()
 
         Thread({
             val previousLoader = Thread.currentThread().contextClassLoader
@@ -222,7 +248,6 @@ class J2meRuntimeEngine(
 
                     postUi {
                         if (!isStopping.get()) {
-                            isRunning = true
                             runtimeStatus = "Đang khởi động MIDlet: ${jarFile.name}"
                         }
                     }
@@ -235,8 +260,11 @@ class J2meRuntimeEngine(
                         startAppMethod.invoke(instance)
                     }.onFailure { rawErr ->
                         startFailed = true
+                        val unwrapped = unwrapThrowable(rawErr)
+                        Log.e(TAG, "startApp failed for ${jarFile.name}", unwrapped)
                         val errText = formatError(rawErr)
                         postUi {
+                            isRunning = false
                             runtimeStatus = "Lỗi startApp ($errText)"
                         }
                     }
@@ -262,6 +290,8 @@ class J2meRuntimeEngine(
                         }
                     }
                 }.onFailure { rawErr ->
+                    val unwrapped = unwrapThrowable(rawErr)
+                    Log.e(TAG, "loadMidletInstance failed for ${jarFile.name}", unwrapped)
                     val errText = formatError(rawErr)
                     postUi {
                         isRunning = false
@@ -269,6 +299,8 @@ class J2meRuntimeEngine(
                     }
                 }
             } catch (rawErr: Throwable) {
+                val unwrapped = unwrapThrowable(rawErr)
+                Log.e(TAG, "J2ME runtime fatal error for ${jarFile.name}", unwrapped)
                 val errText = formatError(rawErr)
                 postUi {
                     isRunning = false
@@ -281,9 +313,12 @@ class J2meRuntimeEngine(
             }
         }, "J2meRuntimeThread").apply {
             uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, throwable ->
+                val unwrapped = unwrapThrowable(throwable)
+                Log.e(TAG, "Uncaught exception in J2meRuntimeThread", unwrapped)
                 val errText = formatError(throwable)
                 postUi {
                     if (!isStopping.get()) {
+                        isRunning = false
                         runtimeStatus = "Lỗi luồng MIDlet ($errText)"
                     }
                 }
@@ -295,16 +330,21 @@ class J2meRuntimeEngine(
     fun dispatchKeyDown(key: NokiaE72Key, useSecondary: Boolean) {
         if (isStopping.get()) return
         val instance = midletInstance ?: return
-        keyExecutor.execute {
-            if (isStopping.get()) return@execute
-            runCatching {
-                val targetCode = resolveKeyCode(key, useSecondary)
-                invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
-            }.onFailure { rawErr ->
-                val errText = formatError(rawErr)
-                postUi {
-                    if (!isStopping.get()) {
-                        runtimeStatus = "Lỗi phím ($errText)"
+        val executor = ensureKeyExecutor()
+        runCatching {
+            executor.execute {
+                if (isStopping.get()) return@execute
+                runCatching {
+                    val targetCode = resolveKeyCode(key, useSecondary)
+                    invokeCurrentDisplayableKey("keyPressed", instance, targetCode)
+                }.onFailure { rawErr ->
+                    val unwrapped = unwrapThrowable(rawErr)
+                    Log.e(TAG, "keyPressed error (key=${key.label}, code=${key.keyCode})", unwrapped)
+                    val errText = formatError(rawErr)
+                    postUi {
+                        if (!isStopping.get()) {
+                            runtimeStatus = "Lỗi phím ($errText)"
+                        }
                     }
                 }
             }
@@ -314,16 +354,21 @@ class J2meRuntimeEngine(
     fun dispatchKeyUp(key: NokiaE72Key, useSecondary: Boolean) {
         if (isStopping.get()) return
         val instance = midletInstance ?: return
-        keyExecutor.execute {
-            if (isStopping.get()) return@execute
-            runCatching {
-                val targetCode = resolveKeyCode(key, useSecondary)
-                invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
-            }.onFailure { rawErr ->
-                val errText = formatError(rawErr)
-                postUi {
-                    if (!isStopping.get()) {
-                        runtimeStatus = "Lỗi phím ($errText)"
+        val executor = ensureKeyExecutor()
+        runCatching {
+            executor.execute {
+                if (isStopping.get()) return@execute
+                runCatching {
+                    val targetCode = resolveKeyCode(key, useSecondary)
+                    invokeCurrentDisplayableKey("keyReleased", instance, targetCode)
+                }.onFailure { rawErr ->
+                    val unwrapped = unwrapThrowable(rawErr)
+                    Log.e(TAG, "keyReleased error (key=${key.label}, code=${key.keyCode})", unwrapped)
+                    val errText = formatError(rawErr)
+                    postUi {
+                        if (!isStopping.get()) {
+                            runtimeStatus = "Lỗi phím ($errText)"
+                        }
                     }
                 }
             }
@@ -431,7 +476,9 @@ class J2meRuntimeEngine(
     fun stopAndPersist() {
         if (!isStopping.compareAndSet(false, true)) return
         mainHandler.removeCallbacksAndMessages(null)
-        runCatching { keyExecutor.shutdownNow() }
+        synchronized(lock) {
+            runCatching { keyExecutor.shutdownNow() }
+        }
 
         val instance = synchronized(lock) {
             val current = midletInstance
@@ -460,6 +507,8 @@ class J2meRuntimeEngine(
                 ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
                 destroyMethod.isAccessible = true
                 destroyMethod.invoke(midlet, true)
+            }.onFailure { e ->
+                Log.w(TAG, "destroyApp error", unwrapThrowable(e))
             }
         }
 
