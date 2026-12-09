@@ -242,6 +242,21 @@ public abstract class Canvas extends Displayable {
         requestRenderIfCurrent();
     }
 
+    public void dispatchPointerPress(int x, int y) {
+        pointerPressed(x, y);
+        requestRenderIfCurrent();
+    }
+
+    public void dispatchPointerRelease(int x, int y) {
+        pointerReleased(x, y);
+        requestRenderIfCurrent();
+    }
+
+    public void dispatchPointerDrag(int x, int y) {
+        pointerDragged(x, y);
+        requestRenderIfCurrent();
+    }
+
     private void requestRenderIfCurrent() {
         Display display = Display.getActiveDisplay();
         if (display == null) return;
