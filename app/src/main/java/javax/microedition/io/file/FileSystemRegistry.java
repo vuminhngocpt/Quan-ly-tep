@@ -7,29 +7,42 @@ import java.util.Set;
 import java.util.Vector;
 
 public class FileSystemRegistry {
-    private static final Set<Object> LISTENERS =
-            Collections.synchronizedSet(new HashSet<Object>());
+    private static final Set<FileSystemListener> LISTENERS =
+            Collections.synchronizedSet(new HashSet<FileSystemListener>());
 
     private FileSystemRegistry() {
     }
 
     public static Enumeration<String> listRoots() {
         Vector<String> roots = new Vector<String>();
-        roots.addElement("sdcard/");
+        roots.addElement("SDCard/");
         return roots.elements();
     }
 
-    public static boolean addFileSystemListener(Object listener) {
+    public static boolean addFileSystemListener(FileSystemListener listener) {
         if (listener == null) {
             throw new NullPointerException("FileSystemListener must not be null");
         }
         return LISTENERS.add(listener);
     }
 
-    public static boolean removeFileSystemListener(Object listener) {
+    public static boolean removeFileSystemListener(FileSystemListener listener) {
         if (listener == null) {
             throw new NullPointerException("FileSystemListener must not be null");
         }
         return LISTENERS.remove(listener);
+    }
+
+    public static void notifyRootChanged(int state, String rootName) {
+        FileSystemListener[] snapshot;
+        synchronized (LISTENERS) {
+            snapshot = LISTENERS.toArray(new FileSystemListener[0]);
+        }
+        for (FileSystemListener listener : snapshot) {
+            try {
+                listener.rootChanged(state, rootName);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }
