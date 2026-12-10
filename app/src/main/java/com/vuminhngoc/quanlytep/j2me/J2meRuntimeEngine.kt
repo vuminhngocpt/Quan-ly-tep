@@ -89,7 +89,7 @@ class J2meRuntimeEngine(
         val detail = root.localizedMessage ?: root.message
         val causeMsg = root.cause?.localizedMessage ?: root.cause?.message
         val traceSummary = root.stackTrace
-            .take(3)
+            .take(4)
             .joinToString(" <- ") { frame ->
                 "${frame.className.substringAfterLast('.')}.${frame.methodName}:${frame.lineNumber}"
             }
@@ -158,11 +158,10 @@ class J2meRuntimeEngine(
     private fun attachManifestToMidlet(midlet: Any, manifest: ParsedMidletManifest?) {
         if (manifest == null) return
         runCatching {
-            val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
-            val setPropsMethod = runCatching {
-                midletCls.getMethod("setAppProperties", Map::class.java)
-            }.getOrNull()
+            val midletCls = Class.forName("javax.microedition.midlet.MIDlet", false, midlet.javaClass.classLoader)
+            val setPropsMethod = findMethodInHierarchy(midletCls, "setAppProperties", Map::class.java)
             if (setPropsMethod != null) {
+                setPropsMethod.isAccessible = true
                 setPropsMethod.invoke(midlet, manifest.properties)
                 return
             }
@@ -179,23 +178,48 @@ class J2meRuntimeEngine(
     private fun findFieldInHierarchy(startClass: Class<*>, name: String): java.lang.reflect.Field? {
         var current: Class<*>? = startClass
         while (current != null) {
-            val cls: Class<*> = current
-            val found = runCatching { cls.getDeclaredField(name) }.getOrNull()
+            val found = runCatching { current.getDeclaredField(name) }.getOrNull()
             if (found != null) return found
-            current = cls.superclass
+            current = current.superclass
         }
         return null
     }
 
-    private fun installFrameSinkOnly() {
+    private fun findMethodInHierarchy(
+        startClass: Class<*>,
+        name: String,
+        vararg paramTypes: Class<*>
+    ): Method? {
+        var current: Class<*>? = startClass
+        while (current != null) {
+            val declared = runCatching {
+                current.getDeclaredMethod(name, *paramTypes)
+            }.getOrNull()
+            if (declared != null) return declared
+
+            val publicMethod = runCatching {
+                current.getMethod(name, *paramTypes)
+            }.getOrNull()
+            if (publicMethod != null) return publicMethod
+
+            current = current.superclass
+        }
+        return null
+    }
+
+    private fun installFrameSinkOnly(classLoader: ClassLoader? = null) {
         if (isStopping.get() || hasFatalError) return
         runCatching {
-            val displayCls = Class.forName("javax.microedition.lcdui.Display")
-            val setFrameSinkMethod = runCatching {
-                displayCls.getMethod("setFrameSink", java.util.function.Consumer::class.java)
-            }.getOrNull()
+            val loader = classLoader ?: javaClass.classLoader
+            val displayCls = Class.forName("javax.microedition.lcdui.Display", false, loader)
+            val setFrameSinkMethod = findMethodInHierarchy(
+                displayCls,
+                "setFrameSink",
+                java.util.function.Consumer::class.java
+            )
 
             if (setFrameSinkMethod != null) {
+                setFrameSinkMethod.isAccessible = true
                 val sink = java.util.function.Consumer<Bitmap> { bmp ->
                     if (bmp != null && !isStopping.get() && !hasFatalError) {
                         renderFrame(bmp)
@@ -211,43 +235,58 @@ class J2meRuntimeEngine(
     private fun syncDisplayAfterStart(midlet: Any? = null) {
         if (isStopping.get() || hasFatalError) return
         runCatching {
-            val displayCls = Class.forName("javax.microedition.lcdui.Display")
+            val loader = midlet?.javaClass?.classLoader ?: javaClass.classLoader
+            val displayCls = Class.forName("javax.microedition.lcdui.Display", false, loader)
             val w = targetWidth()
             val h = targetHeight()
 
             var activeDisplay = runCatching {
-                displayCls.getMethod("getActiveDisplay").invoke(null)
+                val m = findMethodInHierarchy(displayCls, "getActiveDisplay")
+                m?.isAccessible = true
+                m?.invoke(null)
             }.getOrNull()
 
             if (activeDisplay == null && midlet != null) {
                 activeDisplay = runCatching {
-                    val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
-                    val getDisplay = displayCls.getMethod("getDisplay", midletCls)
-                    getDisplay.invoke(null, midlet)
+                    val midletCls = Class.forName("javax.microedition.midlet.MIDlet", false, loader)
+                    val getDisplay = findMethodInHierarchy(displayCls, "getDisplay", midletCls)
+                    getDisplay?.isAccessible = true
+                    getDisplay?.invoke(null, midlet)
                 }.getOrNull()
             }
 
             if (activeDisplay != null) {
                 runCatching {
-                    val configureMethod = displayCls.getMethod(
+                    val configureMethod = findMethodInHierarchy(
+                        displayCls,
                         "configureScreenSize",
                         Int::class.javaPrimitiveType!!,
                         Int::class.javaPrimitiveType!!
                     )
-                    configureMethod.invoke(activeDisplay, w, h)
+                    configureMethod?.isAccessible = true
+                    configureMethod?.invoke(activeDisplay, w, h)
                 }
 
                 val currentScreen = runCatching {
-                    displayCls.getMethod("getCurrent").invoke(activeDisplay)
+                    val getCurrent = findMethodInHierarchy(displayCls, "getCurrent")
+                    getCurrent?.isAccessible = true
+                    getCurrent?.invoke(activeDisplay)
                 }.getOrNull()
 
                 if (currentScreen != null) {
                     runCatching {
-                        val renderMethod = displayCls.getMethod(
-                            "renderDisplayable",
-                            Class.forName("javax.microedition.lcdui.Displayable")
+                        val displayableCls = Class.forName(
+                            "javax.microedition.lcdui.Displayable",
+                            false,
+                            loader
                         )
-                        renderMethod.invoke(activeDisplay, currentScreen)
+                        val renderMethod = findMethodInHierarchy(
+                            displayCls,
+                            "renderDisplayable",
+                            displayableCls
+                        )
+                        renderMethod?.isAccessible = true
+                        renderMethod?.invoke(activeDisplay, currentScreen)
                     }
                 }
             }
@@ -319,11 +358,12 @@ class J2meRuntimeEngine(
 
                     attachManifestToMidlet(instance, parsedManifest)
 
+                    val midletLoader = instance.javaClass.classLoader
                     runCatching {
-                        Thread.currentThread().contextClassLoader = instance.javaClass.classLoader
+                        Thread.currentThread().contextClassLoader = midletLoader
                     }
 
-                    installFrameSinkOnly()
+                    installFrameSinkOnly(midletLoader)
 
                     postUi {
                         if (!hasFatalError) {
@@ -334,7 +374,7 @@ class J2meRuntimeEngine(
                     var startFailed = false
                     try {
                         val startAppMethod = findMethodInHierarchy(instance.javaClass, "startApp")
-                            ?: instance.javaClass.getDeclaredMethod("startApp")
+                            ?: throw NoSuchMethodException("Không tìm thấy phương thức startApp()")
                         startAppMethod.isAccessible = true
                         startAppMethod.invoke(instance)
                     } catch (rawErr: Throwable) {
@@ -445,33 +485,23 @@ class J2meRuntimeEngine(
         return key.keyCode
     }
 
-    private fun findMethodInHierarchy(
-        startClass: Class<*>,
-        name: String,
-        vararg paramTypes: Class<*>
-    ): Method? {
-        var current: Class<*>? = startClass
-        while (current != null) {
-            val cls: Class<*> = current
-            val found = runCatching {
-                cls.getDeclaredMethod(name, *paramTypes)
-            }.getOrNull()
-            if (found != null) return found
-            current = cls.superclass
-        }
-        return null
-    }
-
     private fun invokeCurrentDisplayableKey(methodName: String, midlet: Any, keyCode: Int) {
-        val displayCls = Class.forName("javax.microedition.lcdui.Display")
-        val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
-        val getDisplay = displayCls.getMethod("getDisplay", midletCls)
-        val displayObj = getDisplay.invoke(null, midlet)
-            ?: displayCls.getMethod("getActiveDisplay").invoke(null)
+        val loader = midlet.javaClass.classLoader
+        val displayCls = Class.forName("javax.microedition.lcdui.Display", false, loader)
+        val midletCls = Class.forName("javax.microedition.midlet.MIDlet", false, loader)
+        val getDisplay = findMethodInHierarchy(displayCls, "getDisplay", midletCls)
+        getDisplay?.isAccessible = true
+        val displayObj = getDisplay?.invoke(null, midlet)
+            ?: run {
+                val getActive = findMethodInHierarchy(displayCls, "getActiveDisplay")
+                getActive?.isAccessible = true
+                getActive?.invoke(null)
+            }
             ?: return
 
-        val getCurrent = displayCls.getMethod("getCurrent")
-        val currentScreen = getCurrent.invoke(displayObj)
+        val getCurrent = findMethodInHierarchy(displayCls, "getCurrent")
+        getCurrent?.isAccessible = true
+        val currentScreen = getCurrent?.invoke(displayObj)
         if (currentScreen == null) {
             postUi {
                 if (!hasReceivedMidletFrame && !hasFatalError) {
@@ -495,21 +525,30 @@ class J2meRuntimeEngine(
 
         if ("keyPressed" == methodName && !handledByKeyMethod) {
             runCatching {
-                val handleKeyMethod = displayCls.getMethod(
+                val handleKeyMethod = findMethodInHierarchy(
+                    displayCls,
                     "handleKeyOnCurrent",
                     Int::class.javaPrimitiveType!!
                 )
-                handleKeyMethod.invoke(displayObj, keyCode)
+                handleKeyMethod?.isAccessible = true
+                handleKeyMethod?.invoke(displayObj, keyCode)
             }
         }
 
-        val latestScreen = runCatching { getCurrent.invoke(displayObj) }.getOrNull() ?: currentScreen
+        val latestScreen = runCatching { getCurrent?.invoke(displayObj) }.getOrNull() ?: currentScreen
         runCatching {
-            val renderMethod = displayCls.getMethod(
-                "renderDisplayable",
-                Class.forName("javax.microedition.lcdui.Displayable")
+            val displayableCls = Class.forName(
+                "javax.microedition.lcdui.Displayable",
+                false,
+                loader
             )
-            renderMethod.invoke(displayObj, latestScreen)
+            val renderMethod = findMethodInHierarchy(
+                displayCls,
+                "renderDisplayable",
+                displayableCls
+            )
+            renderMethod?.isAccessible = true
+            renderMethod?.invoke(displayObj, latestScreen)
         }
     }
 
@@ -521,7 +560,7 @@ class J2meRuntimeEngine(
 
         hasReceivedMidletFrame = true
         postUi {
-            if (!hasFatalError) {
+            if (!hasFatalError && !isStopping.get()) {
                 screenBitmap = snapshot
                 runtimeStatus = "Đang chạy: ${jarFile.name}"
             }
@@ -546,7 +585,7 @@ class J2meRuntimeEngine(
             }.getOrNull() ?: return
 
             postUi {
-                if (!hasReceivedMidletFrame && !hasFatalError) {
+                if (!hasReceivedMidletFrame && !hasFatalError && !isStopping.get()) {
                     screenBitmap = snapshot
                 }
             }
@@ -557,7 +596,7 @@ class J2meRuntimeEngine(
         if (!isStopping.compareAndSet(false, true)) return
         mainHandler.removeCallbacksAndMessages(null)
         synchronized(lock) {
-            runCatching { keyExecutor.shutdownNow() }
+            runCatching { keyExecutor.shutdown() }
         }
 
         val instance = synchronized(lock) {
@@ -586,7 +625,7 @@ class J2meRuntimeEngine(
                             midlet.javaClass,
                             "destroyApp",
                             Boolean::class.javaPrimitiveType!!
-                        ) ?: midlet.javaClass.getDeclaredMethod("destroyApp", Boolean::class.javaPrimitiveType)
+                        ) ?: throw NoSuchMethodException("Không tìm thấy destroyApp(boolean)")
                         destroyMethod.isAccessible = true
                         destroyMethod.invoke(midlet, true)
                     }.onFailure { e ->
