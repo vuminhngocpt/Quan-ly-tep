@@ -46,6 +46,9 @@ class J2meRuntimeEngine(
     private var midletInstance: Any? = null
 
     @Volatile
+    private var parsedManifest: ParsedMidletManifest? = null
+
+    @Volatile
     private var hasReceivedMidletFrame = false
 
     @Volatile
@@ -150,6 +153,37 @@ class J2meRuntimeEngine(
             screenBitmap = null
             runtimeStatus = "$prefix ($errText)"
         }
+    }
+
+    private fun attachManifestToMidlet(midlet: Any, manifest: ParsedMidletManifest?) {
+        if (manifest == null) return
+        runCatching {
+            val midletCls = Class.forName("javax.microedition.midlet.MIDlet")
+            val setPropsMethod = runCatching {
+                midletCls.getMethod("setAppProperties", Map::class.java)
+            }.getOrNull()
+            if (setPropsMethod != null) {
+                setPropsMethod.invoke(midlet, manifest.properties)
+                return
+            }
+            val field = findFieldInHierarchy(midletCls, "appProperties")
+            if (field != null) {
+                field.isAccessible = true
+                field.set(midlet, manifest.properties)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "attachManifestToMidlet warning", unwrapThrowable(e))
+        }
+    }
+
+    private fun findFieldInHierarchy(startClass: Class<*>, name: String): java.lang.reflect.Field? {
+        var current: Class<*>? = startClass
+        while (current != null) {
+            val found = runCatching { current.getDeclaredField(name) }.getOrNull()
+            if (found != null) return found
+            current = current.superclass
+        }
+        return null
     }
 
     private fun installFrameSinkOnly() {
@@ -258,9 +292,12 @@ class J2meRuntimeEngine(
                     return@Thread
                 }
 
+                parsedManifest = MidletManifestParser.parse(jarFile)
+
                 postUi {
                     if (!hasFatalError) {
-                        runtimeStatus = "Đang nạp MIDlet: ${jarFile.name}"
+                        val displayName = parsedManifest?.name ?: jarFile.name
+                        runtimeStatus = "Đang nạp MIDlet: $displayName"
                     }
                 }
 
@@ -278,6 +315,8 @@ class J2meRuntimeEngine(
                         if (isStopping.get() || hasFatalError) return@onSuccess
                         midletInstance = instance
                     }
+
+                    attachManifestToMidlet(instance, parsedManifest)
 
                     runCatching {
                         Thread.currentThread().contextClassLoader = instance.javaClass.classLoader
