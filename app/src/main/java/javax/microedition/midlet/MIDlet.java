@@ -1,5 +1,8 @@
 package javax.microedition.midlet;
 
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import javax.microedition.io.ConnectionNotFoundException;
 
 public abstract class MIDlet {
@@ -14,12 +17,27 @@ public abstract class MIDlet {
     private final Object lifecycleLock = new Object();
     private volatile boolean destroyed = false;
     private volatile boolean paused = false;
+    private volatile Map<String, String> appProperties = Collections.emptyMap();
 
     protected MIDlet() {
     }
 
     public static void setLifecycleListener(LifecycleListener listener) {
         lifecycleListener = listener;
+    }
+
+    public final void setAppProperties(Map<String, String> properties) {
+        if (properties == null || properties.isEmpty()) {
+            this.appProperties = Collections.emptyMap();
+            return;
+        }
+        Map<String, String> copy = new HashMap<>(properties.size());
+        for (Map.Entry<String, String> entry : properties.entrySet()) {
+            if (entry.getKey() != null) {
+                copy.put(entry.getKey(), entry.getValue());
+            }
+        }
+        this.appProperties = Collections.unmodifiableMap(copy);
     }
 
     protected abstract void startApp() throws MIDletStateChangeException;
@@ -87,6 +105,13 @@ public abstract class MIDlet {
     public final String getAppProperty(String key) {
         if (key == null || key.isEmpty()) {
             return null;
+        }
+        Map<String, String> props = this.appProperties;
+        if (props != null && !props.isEmpty()) {
+            String fromManifest = props.get(key);
+            if (fromManifest != null) {
+                return fromManifest;
+            }
         }
         String prop = System.getProperty(key);
         if (prop != null) {
