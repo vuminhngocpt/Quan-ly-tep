@@ -359,7 +359,6 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Displayable) failed for " + displayable.getClass().getName(), t);
-        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
@@ -451,7 +450,6 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Canvas) failed for " + canvas.getClass().getName(), t);
-        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
