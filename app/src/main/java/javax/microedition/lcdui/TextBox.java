@@ -14,7 +14,7 @@ public class TextBox extends Screen {
     public static final int INITIAL_CAPS_WORD = 0x100000;
     public static final int INITIAL_CAPS_SENTENCE = 0x200000;
 
-    private String text;
+    private String text = "";
     private int maxSize;
     private int constraints;
     private int caretPosition;
@@ -37,7 +37,7 @@ public class TextBox extends Screen {
             return;
         }
         this.text = text.length() > maxSize ? text.substring(0, maxSize) : text;
-        this.caretPosition = this.text.length();
+        this.caretPosition = Math.min(this.text.length(), this.caretPosition >= 0 ? this.text.length() : 0);
     }
 
     public int getChars(char[] data) {
@@ -59,7 +59,7 @@ public class TextBox extends Screen {
             setString(null);
             return;
         }
-        if (offset < 0 || length < 0 || offset + length > data.length) {
+        if (offset < 0 || length < 0 || offset > data.length || length > data.length - offset) {
             throw new IndexOutOfBoundsException("Invalid offset/length");
         }
         setString(new String(data, offset, length));
@@ -72,7 +72,10 @@ public class TextBox extends Screen {
         String base = text != null ? text : "";
         int pos = Math.max(0, Math.min(position, base.length()));
         String merged = base.substring(0, pos) + src + base.substring(pos);
-        setString(merged);
+        if (merged.length() > maxSize) {
+            merged = merged.substring(0, maxSize);
+        }
+        this.text = merged;
         caretPosition = Math.min(pos + src.length(), size());
     }
 
