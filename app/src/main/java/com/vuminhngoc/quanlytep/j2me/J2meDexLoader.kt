@@ -327,7 +327,8 @@ object J2meDexLoader {
                 "--output=${tempOutput.absolutePath}",
                 inputJar.absolutePath
             )
-            mainMethod.invoke(null, arrayOf<Any>(args))
+            val invokeParams: Array<Any?> = arrayOf(args)
+            mainMethod.invoke(null, *invokeParams)
 
             if (!tempOutput.exists() || tempOutput.length() <= 0L) {
                 throw RuntimeException("Chuyển đổi DEX thất bại cho ${inputJar.name}")
