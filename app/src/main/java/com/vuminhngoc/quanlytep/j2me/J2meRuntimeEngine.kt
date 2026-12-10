@@ -178,9 +178,10 @@ class J2meRuntimeEngine(
     private fun findFieldInHierarchy(startClass: Class<*>, name: String): java.lang.reflect.Field? {
         var current: Class<*>? = startClass
         while (current != null) {
-            val found = runCatching { current.getDeclaredField(name) }.getOrNull()
+            val cls: Class<*> = current
+            val found = runCatching { cls.getDeclaredField(name) }.getOrNull()
             if (found != null) return found
-            current = current.superclass
+            current = cls.superclass
         }
         return null
     }
@@ -192,17 +193,18 @@ class J2meRuntimeEngine(
     ): Method? {
         var current: Class<*>? = startClass
         while (current != null) {
+            val cls: Class<*> = current
             val declared = runCatching {
-                current.getDeclaredMethod(name, *paramTypes)
+                cls.getDeclaredMethod(name, *paramTypes)
             }.getOrNull()
             if (declared != null) return declared
 
             val publicMethod = runCatching {
-                current.getMethod(name, *paramTypes)
+                cls.getMethod(name, *paramTypes)
             }.getOrNull()
             if (publicMethod != null) return publicMethod
 
-            current = current.superclass
+            current = cls.superclass
         }
         return null
     }
