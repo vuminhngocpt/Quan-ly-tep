@@ -98,8 +98,6 @@ public final class Manager {
 
         @Override
         public void prefetch() throws MediaException {
-            List<PlayerListener> snapshot = null;
-            long currentTime;
             synchronized (this) {
                 ensureNotClosedLocked();
                 if (state == UNREALIZED) {
@@ -107,14 +105,7 @@ public final class Manager {
                 }
                 if (state == REALIZED) {
                     state = PREFETCHED;
-                    currentTime = mediaTime;
-                    snapshot = new ArrayList<PlayerListener>(listeners);
-                } else {
-                    currentTime = mediaTime;
                 }
-            }
-            if (snapshot != null) {
-                notifyListeners(snapshot, PlayerListener.PREFETCHED, Long.valueOf(currentTime));
             }
         }
 
