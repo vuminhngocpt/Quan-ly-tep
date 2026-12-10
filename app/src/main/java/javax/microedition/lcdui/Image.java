@@ -2,6 +2,7 @@ package javax.microedition.lcdui;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -63,7 +64,8 @@ public class Image {
         if (imageData == null) {
             throw new NullPointerException("imageData is null");
         }
-        if (imageOffset < 0 || imageLength < 0 || imageOffset + imageLength > imageData.length) {
+        if (imageOffset < 0 || imageLength < 0 || imageOffset > imageData.length
+                || imageLength > imageData.length - imageOffset) {
             throw new ArrayIndexOutOfBoundsException("Invalid image buffer range");
         }
         Bitmap decoded = BitmapFactory.decodeByteArray(imageData, imageOffset, imageLength);
@@ -80,11 +82,76 @@ public class Image {
     }
 
     public static Image createImage(Image source) {
-        if (source == null || source.bitmap == null || source.bitmap.isRecycled()) {
-            throw new NullPointerException("Source image is null or recycled");
+        if (source == null) {
+            throw new NullPointerException("Source image is null");
+        }
+        if (source.bitmap == null || source.bitmap.isRecycled()) {
+            return createImage(1, 1);
         }
         Bitmap copy = source.bitmap.copy(Bitmap.Config.ARGB_8888, false);
         return new Image(copy, false);
+    }
+
+    public static Image createImage(Image source, int x, int y, int width, int height, int transform) {
+        if (source == null) {
+            throw new NullPointerException("Source image is null");
+        }
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("Invalid width or height");
+        }
+        if (source.bitmap == null || source.bitmap.isRecycled()) {
+            return createImage(width, height);
+        }
+
+        int srcW = source.bitmap.getWidth();
+        int srcH = source.bitmap.getHeight();
+        int safeX = Math.max(0, Math.min(x, srcW));
+        int safeY = Math.max(0, Math.min(y, srcH));
+        int safeW = Math.min(width, srcW - safeX);
+        int safeH = Math.min(height, srcH - safeY);
+        if (safeW <= 0 || safeH <= 0) {
+            return createImage(width, height);
+        }
+
+        Bitmap cropped = Bitmap.createBitmap(source.bitmap, safeX, safeY, safeW, safeH);
+        Matrix matrix = new Matrix();
+        switch (transform) {
+            case 2: // TRANS_MIRROR_ROT180
+                matrix.preScale(-1f, 1f);
+                matrix.postRotate(180f);
+                break;
+            case 1: // TRANS_MIRROR
+                matrix.preScale(-1f, 1f);
+                break;
+            case 3: // TRANS_ROT180
+                matrix.postRotate(180f);
+                break;
+            case 4: // TRANS_MIRROR_ROT270
+                matrix.preScale(-1f, 1f);
+                matrix.postRotate(270f);
+                break;
+            case 5: // TRANS_ROT90
+                matrix.postRotate(90f);
+                break;
+            case 6: // TRANS_ROT270
+                matrix.postRotate(270f);
+                break;
+            case 7: // TRANS_MIRROR_ROT90
+                matrix.preScale(-1f, 1f);
+                matrix.postRotate(90f);
+                break;
+            case 0: // TRANS_NONE
+            default:
+                break;
+        }
+
+        Bitmap transformed = matrix.isIdentity()
+                ? cropped
+                : Bitmap.createBitmap(cropped, 0, 0, cropped.getWidth(), cropped.getHeight(), matrix, false);
+        if (transformed != cropped && !cropped.isRecycled()) {
+            cropped.recycle();
+        }
+        return new Image(transformed, false);
     }
 
     public static Image createRGBImage(int[] rgb, int width, int height, boolean processAlpha) {
