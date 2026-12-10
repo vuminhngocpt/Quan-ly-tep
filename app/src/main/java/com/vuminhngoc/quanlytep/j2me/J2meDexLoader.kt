@@ -24,35 +24,7 @@ object J2meDexLoader {
     private val conversionLocks = ConcurrentHashMap<String, Any>()
 
     fun parseManifest(jarFile: File): MidletManifestInfo? {
-        if (!jarFile.exists() || !jarFile.isFile || jarFile.length() <= 0L) return null
-        return try {
-            JarFile(jarFile).use { jar ->
-                val attrs = jar.manifest?.mainAttributes ?: return null
-                val midlet1 = attrs.getValue("MIDlet-1") ?: return null
-                val rawParts = midlet1.split(",").map { it.trim() }
-                if (rawParts.size < 3) return null
-
-                val classPart = rawParts.last()
-                val iconPart = rawParts[rawParts.size - 2].takeIf { it.isNotBlank() }
-                val namePart = rawParts.dropLast(2).joinToString(", ").trim()
-
-                val normalizedClassName = classPart
-                    .removeSuffix(".class")
-                    .replace('/', '.')
-                    .trim()
-
-                if (normalizedClassName.isBlank()) return null
-
-                MidletManifestInfo(
-                    name = namePart.ifBlank { jarFile.nameWithoutExtension },
-                    iconPath = iconPart,
-                    mainClassName = normalizedClassName
-                )
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "parseManifest failed for ${jarFile.name}", t)
-            null
-        }
+        return MidletManifestParser.parse(jarFile)?.toLegacyManifestInfo()
     }
 
     private fun findFallbackMidletClassName(jarFile: File, loader: DexClassLoader): String? {
@@ -126,7 +98,8 @@ object J2meDexLoader {
                 )
             }
 
-            val manifest = parseManifest(jarFile)
+            val parsedManifest = MidletManifestParser.parse(jarFile)
+            val manifest = parsedManifest?.toLegacyManifestInfo()
 
             val dexOutDir = File(profileDir, "dex_cache").apply {
                 if (!exists() && !mkdirs() && !exists()) {
@@ -141,8 +114,15 @@ object J2meDexLoader {
                 }
             }
 
+            val jadFile = MidletManifestParser.findSiblingJad(jarFile)
+            val jadStamp = if (jadFile != null && jadFile.exists()) {
+                "${jadFile.length()}_${jadFile.lastModified()}"
+            } else {
+                "no_jad"
+            }
+
             val jarKey = sha256Short(jarFile.absolutePath)
-            val fingerprint = "${jarFile.length()}_${jarFile.lastModified()}"
+            val fingerprint = "${jarFile.length()}_${jarFile.lastModified()}_$jadStamp"
             val dexZipFile = File(dexOutDir, "midlet_$jarKey.jar")
             val stampFile = File(dexOutDir, "midlet_$jarKey.stamp")
 
@@ -236,20 +216,16 @@ object J2meDexLoader {
             "merged_${System.nanoTime()}_${targetDexJar.name}"
         )
         try {
-            val existingNames = HashSet<String>()
-            JarFile(targetDexJar).use { existing ->
-                val entries = existing.entries()
-                while (entries.hasMoreElements()) {
-                    existingNames.add(entries.nextElement().name)
-                }
-            }
+            val addedNames = HashSet<String>()
+            val buf = ByteArray(8192)
 
             JarOutputStream(FileOutputStream(tempMerged)).use { jos ->
-                val buf = ByteArray(8192)
                 JarFile(targetDexJar).use { existing ->
                     val entries = existing.entries()
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
+                        if (addedNames.contains(entry.name)) continue
+                        addedNames.add(entry.name)
                         jos.putNextEntry(JarEntry(entry.name))
                         if (!entry.isDirectory) {
                             existing.getInputStream(entry).use { input ->
@@ -270,8 +246,8 @@ object J2meDexLoader {
                         val entry = entries.nextElement()
                         if (entry.name.endsWith(".class", ignoreCase = true)) continue
                         if (entry.name.equals("META-INF/MANIFEST.MF", ignoreCase = true)) continue
-                        if (existingNames.contains(entry.name)) continue
-                        existingNames.add(entry.name)
+                        if (addedNames.contains(entry.name)) continue
+                        addedNames.add(entry.name)
                         jos.putNextEntry(JarEntry(entry.name))
                         if (!entry.isDirectory) {
                             src.getInputStream(entry).use { input ->
