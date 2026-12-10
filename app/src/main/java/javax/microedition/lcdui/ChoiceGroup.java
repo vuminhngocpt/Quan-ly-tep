@@ -15,7 +15,7 @@ public class ChoiceGroup extends Item implements Choice {
 
     private static final int DEFAULT_FONT_POLICY = 0;
 
-    private int choiceType;
+    private final int choiceType;
     private int fitPolicy = TEXT_WRAP_DEFAULT;
     private final List<String> strings = new ArrayList<>();
     private final List<Image> images = new ArrayList<>();
@@ -38,20 +38,28 @@ public class ChoiceGroup extends Item implements Choice {
         }
     }
 
+    public int getType() {
+        return choiceType;
+    }
+
+    @Override
     public int size() {
         return strings.size();
     }
 
+    @Override
     public String getString(int elementNum) {
         checkIndex(elementNum, strings.size());
         return strings.get(elementNum);
     }
 
+    @Override
     public Image getImage(int elementNum) {
         checkIndex(elementNum, images.size());
         return images.get(elementNum);
     }
 
+    @Override
     public int append(String stringPart, Image imagePart) {
         int idx = strings.size();
         strings.add(stringPart != null ? stringPart : "");
@@ -63,6 +71,7 @@ public class ChoiceGroup extends Item implements Choice {
         return idx;
     }
 
+    @Override
     public void insert(int elementNum, String stringPart, Image imagePart) {
         if (elementNum < 0 || elementNum > strings.size()) {
             throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
@@ -76,6 +85,7 @@ public class ChoiceGroup extends Item implements Choice {
         elementFonts.add(elementNum, null);
     }
 
+    @Override
     public void delete(int elementNum) {
         checkIndex(elementNum, strings.size());
         boolean wasSelected = Boolean.TRUE.equals(selectedFlags.get(elementNum));
@@ -92,6 +102,7 @@ public class ChoiceGroup extends Item implements Choice {
         }
     }
 
+    @Override
     public void deleteAll() {
         strings.clear();
         images.clear();
@@ -100,12 +111,14 @@ public class ChoiceGroup extends Item implements Choice {
         elementFonts.clear();
     }
 
+    @Override
     public void set(int elementNum, String stringPart, Image imagePart) {
         checkIndex(elementNum, strings.size());
         strings.set(elementNum, stringPart != null ? stringPart : "");
         images.set(elementNum, imagePart);
     }
 
+    @Override
     public boolean isSelected(int elementNum) {
         if (elementNum < 0 || elementNum >= selectedFlags.size()) {
             return false;
@@ -113,6 +126,7 @@ public class ChoiceGroup extends Item implements Choice {
         return Boolean.TRUE.equals(selectedFlags.get(elementNum));
     }
 
+    @Override
     public int getSelectedIndex() {
         for (int i = 0; i < selectedFlags.size(); i++) {
             if (Boolean.TRUE.equals(selectedFlags.get(i))) {
@@ -122,6 +136,7 @@ public class ChoiceGroup extends Item implements Choice {
         return (choiceType == MULTIPLE || strings.isEmpty()) ? -1 : 0;
     }
 
+    @Override
     public int getSelectedFlags(boolean[] selectedArray_return) {
         if (selectedArray_return == null) {
             throw new NullPointerException("selectedArray_return is null");
@@ -141,6 +156,7 @@ public class ChoiceGroup extends Item implements Choice {
         return selectedCount;
     }
 
+    @Override
     public void setSelectedIndex(int elementNum, boolean selected) {
         if (elementNum < 0 || elementNum >= selectedFlags.size()) {
             return;
@@ -161,6 +177,7 @@ public class ChoiceGroup extends Item implements Choice {
         }
     }
 
+    @Override
     public void setSelectedFlags(boolean[] selectedArray) {
         if (selectedArray == null) {
             throw new NullPointerException("selectedArray is null");
@@ -195,11 +212,13 @@ public class ChoiceGroup extends Item implements Choice {
         return fitPolicy;
     }
 
+    @Override
     public void setFont(int elementNum, Font font) {
         checkIndex(elementNum, elementFonts.size());
         elementFonts.set(elementNum, font);
     }
 
+    @Override
     public Font getFont(int elementNum) {
         checkIndex(elementNum, elementFonts.size());
         Font f = elementFonts.get(elementNum);
