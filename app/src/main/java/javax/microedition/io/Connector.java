@@ -12,9 +12,10 @@ import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Vector;
 import javax.microedition.io.file.FileConnection;
@@ -77,7 +78,9 @@ public class Connector {
             throw new IllegalArgumentException("Connection name is null or empty");
         }
         String trimmed = name.trim();
-        if (trimmed.startsWith("file://")) {
+        String lower = trimmed.toLowerCase(Locale.US);
+
+        if (lower.startsWith("file://")) {
             File target = resolveFileUri(trimmed);
             if (mode == WRITE || mode == READ_WRITE) {
                 if (target.getParentFile() != null && !target.getParentFile().exists()) {
@@ -87,43 +90,52 @@ public class Connector {
             }
             return new LocalFileConnection(target, trimmed, mode);
         }
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
             return new NetHttpConnection(trimmed, mode, timeouts);
         }
+
         throw new ConnectionNotFoundException("Unsupported connection scheme: " + trimmed);
     }
 
     private static File resolveFileUri(String uriStr) throws IOException {
         File base = getRootStorageDir();
         ensureDefaultRootDirs(base);
+        File sdcardRoot = new File(base, "SDCard").getCanonicalFile();
+
         try {
             String withoutScheme = uriStr.substring("file://".length());
             if (withoutScheme.isEmpty() || "/".equals(withoutScheme)) {
-                return new File(base, "SDCard").getCanonicalFile();
+                return sdcardRoot;
             }
 
-            // Hỗ trợ cả dạng file:///SDCard/path và file://SDCard/path
-            String normalizedPath = withoutScheme.startsWith("/") ? withoutScheme : "/" + withoutScheme;
-            URI uri = URI.create("file://" + normalizedPath.replace(" ", "%20"));
-            String path = uri.getPath();
-            if (path == null || path.isEmpty() || "/".equals(path)) {
-                return new File(base, "SDCard").getCanonicalFile();
+            String decoded = URLDecoder.decode(withoutScheme, "UTF-8");
+            while (decoded.startsWith("/")) {
+                decoded = decoded.substring(1);
+            }
+            if (decoded.isEmpty()) {
+                return sdcardRoot;
             }
 
-            String relative = path.startsWith("/") ? path.substring(1) : path;
-            if ("sdcard".equalsIgnoreCase(relative) || relative.toLowerCase().startsWith("sdcard/")) {
-                String rest = relative.length() > 6 ? relative.substring(6) : "";
-                while (rest.startsWith("/")) {
-                    rest = rest.substring(1);
-                }
-                File sdcardRoot = new File(base, "SDCard");
-                relative = rest.isEmpty() ? "SDCard" : ("SDCard/" + rest);
-                File resolved = new File(base, relative).getCanonicalFile();
-                checkWithinBase(base, resolved, uriStr);
-                return resolved.exists() ? resolved : (rest.isEmpty() ? sdcardRoot.getCanonicalFile() : resolved);
+            // Hỗ trợ chuẩn hóa các gốc thường gặp của J2ME FileConnection như SDCard/... hoặc localhost/SDCard/...
+            String normalized = decoded.replace('\\', '/');
+            if (normalized.toLowerCase(Locale.US).startsWith("localhost/")) {
+                normalized = normalized.substring("localhost/".length());
             }
 
-            File resolved = new File(base, relative).getCanonicalFile();
+            File resolved;
+            String lowerNorm = normalized.toLowerCase(Locale.US);
+            if ("sdcard".equals(lowerNorm)) {
+                resolved = sdcardRoot;
+            } else if (lowerNorm.startsWith("sdcard/")) {
+                String rest = normalized.substring("sdcard/".length());
+                resolved = rest.isEmpty() ? sdcardRoot : new File(sdcardRoot, rest).getCanonicalFile();
+            } else {
+                // Thử parse URI để kiểm tra tính hợp lệ, sau đó ánh xạ vào thư mục gốc của emulator
+                URI.create("file:///" + normalized.replace(" ", "%20"));
+                resolved = new File(base, normalized).getCanonicalFile();
+            }
+
             checkWithinBase(base, resolved, uriStr);
             return resolved;
         } catch (IllegalArgumentException e) {
@@ -272,7 +284,7 @@ public class Connector {
             if (method == null || method.trim().isEmpty()) {
                 throw new IOException("Invalid HTTP method");
             }
-            this.method = method.trim().toUpperCase();
+            this.method = method.trim().toUpperCase(Locale.US);
         }
 
         @Override
@@ -662,6 +674,10 @@ public class Connector {
             File parent = file.getParentFile();
             if (parent == null) {
                 throw new IOException("Parent directory is null");
+            }
+            if (!parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
             }
             File dest = new File(parent, cleanName);
             if (!file.renameTo(dest)) {
