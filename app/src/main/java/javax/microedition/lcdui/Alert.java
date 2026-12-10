@@ -4,8 +4,10 @@ public class Alert extends Screen {
     public static final int FOREVER = -2;
 
     private String stringText;
+    private Image alertImage;
     private AlertType type;
     private int timeout = FOREVER;
+    private Object indicator;
 
     public Alert(String title) {
         this(title, null, null, AlertType.INFO);
@@ -14,6 +16,7 @@ public class Alert extends Screen {
     public Alert(String title, String alertText, Image alertImage, AlertType alertType) {
         setTitle(title);
         this.stringText = alertText;
+        this.alertImage = alertImage;
         this.type = alertType != null ? alertType : AlertType.INFO;
     }
 
@@ -35,6 +38,7 @@ public class Alert extends Screen {
 
     public void setType(AlertType type) {
         this.type = type != null ? type : AlertType.INFO;
+        requestRepaintIfCurrent();
     }
 
     public String getString() {
@@ -43,5 +47,40 @@ public class Alert extends Screen {
 
     public void setString(String str) {
         this.stringText = str;
+        requestRepaintIfCurrent();
+    }
+
+    public void setString(String str, Image image, AlertType type) {
+        this.stringText = str;
+        this.alertImage = image;
+        if (type != null) {
+            this.type = type;
+        }
+        requestRepaintIfCurrent();
+    }
+
+    public Image getImage() {
+        return alertImage;
+    }
+
+    public void setImage(Image img) {
+        this.alertImage = img;
+        requestRepaintIfCurrent();
+    }
+
+    public void setIndicator(Object indicator) {
+        this.indicator = indicator;
+        requestRepaintIfCurrent();
+    }
+
+    public Object getIndicator() {
+        return indicator;
+    }
+
+    private void requestRepaintIfCurrent() {
+        Display display = Display.getActiveDisplay();
+        if (display != null && display.getCurrent() == this) {
+            display.renderDisplayable(this);
+        }
     }
 }
