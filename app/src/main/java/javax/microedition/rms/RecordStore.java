@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.microedition.io.Connector;
 
 public class RecordStore {
     public static final int AUTHMODE_PRIVATE = 0;
@@ -45,7 +46,7 @@ public class RecordStore {
         String prop = System.getProperty("j2me.rms.dir");
         File dir = (prop != null && !prop.trim().isEmpty())
                 ? new File(prop.trim())
-                : new File(System.getProperty("java.io.tmpdir", "/tmp"), "j2me_rms");
+                : new File(Connector.getRootStorageDir(), "rms");
         if (!dir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
@@ -220,8 +221,11 @@ public class RecordStore {
             }
             byte[] src = records.get(recordId);
             byte[] data = src != null ? src : new byte[0];
-            if (buffer == null || offset < 0 || offset + data.length > buffer.length) {
-                throw new RecordStoreException("Buffer too small or invalid offset");
+            if (buffer == null) {
+                throw new NullPointerException("buffer is null");
+            }
+            if (offset < 0 || offset + data.length > buffer.length) {
+                throw new ArrayIndexOutOfBoundsException("Buffer too small or invalid offset");
             }
             System.arraycopy(data, 0, buffer, offset, data.length);
             return data.length;
@@ -253,7 +257,15 @@ public class RecordStore {
         synchronized (records) {
             for (Map.Entry<Integer, byte[]> entry : records.entrySet()) {
                 byte[] val = entry.getValue() != null ? entry.getValue() : new byte[0];
-                if (filter == null || filter.matches(val)) {
+                boolean matched = true;
+                if (filter != null) {
+                    try {
+                        matched = filter.matches(val);
+                    } catch (Throwable ignored) {
+                        matched = false;
+                    }
+                }
+                if (matched) {
                     matchedIds.add(entry.getKey());
                 }
             }
@@ -263,12 +275,16 @@ public class RecordStore {
                     public int compare(Integer a, Integer b) {
                         byte[] da = records.get(a);
                         byte[] db = records.get(b);
-                        int res = comparator.compare(
-                                da != null ? da : new byte[0],
-                                db != null ? db : new byte[0]
-                        );
-                        if (res == RecordComparator.EQUIVALENT) return 0;
-                        return res == RecordComparator.PRECEDES ? -1 : 1;
+                        try {
+                            int res = comparator.compare(
+                                    da != null ? da : new byte[0],
+                                    db != null ? db : new byte[0]
+                            );
+                            if (res == RecordComparator.EQUIVALENT) return 0;
+                            return res == RecordComparator.PRECEDES ? -1 : 1;
+                        } catch (Throwable ignored) {
+                            return Integer.compare(a, b);
+                        }
                     }
                 });
             }
