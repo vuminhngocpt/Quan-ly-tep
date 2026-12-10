@@ -57,6 +57,9 @@ android {
     }
 
     packaging {
+        dex {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -74,7 +77,9 @@ android {
                 "/META-INF/ASL2.0"
             )
             pickFirsts += setOf(
-                "META-INF/kotlinx_coroutines_core.version"
+                "META-INF/kotlinx_coroutines_core.version",
+                "META-INF/beans.xml",
+                "META-INF/MANIFEST.MF"
             )
         }
     }
