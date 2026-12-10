@@ -115,12 +115,13 @@ public abstract class Displayable {
     }
 
     private void requestRepaintIfShown() {
-        if (this instanceof Canvas) {
-            ((Canvas) this).repaint();
+        Display display = Display.getActiveDisplay();
+        if (display == null || display.getCurrent() != this) {
             return;
         }
-        Display display = Display.getActiveDisplay();
-        if (display != null && display.getCurrent() == this) {
+        if (this instanceof Canvas) {
+            ((Canvas) this).repaint();
+        } else {
             display.renderDisplayable(this);
         }
     }
