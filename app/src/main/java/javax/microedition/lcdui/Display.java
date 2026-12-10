@@ -67,6 +67,14 @@ public class Display {
         frameSink = sink;
     }
 
+    public boolean flashBacklight(int duration) {
+        return false;
+    }
+
+    public boolean vibrate(int duration) {
+        return false;
+    }
+
     public void configureScreenSize(int width, int height) {
         if (width <= 0 || height <= 0) return;
         Displayable targetToRender;
@@ -167,7 +175,7 @@ public class Display {
                 }
                 return true;
             } else if (keyCode == -5 || keyCode == Canvas.FIRE || keyCode == '\n' || keyCode == '\r') {
-                Command selectCmd = List.SELECT_COMMAND;
+                Command selectCmd = list.getSelectCommand() != null ? list.getSelectCommand() : List.SELECT_COMMAND;
                 if (selectCmd != null) {
                     invokeCommandListener(target, selectCmd);
                     return true;
@@ -351,6 +359,7 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Displayable) failed for " + displayable.getClass().getName(), t);
+        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
@@ -442,6 +451,7 @@ public class Display {
             sink.accept(bmp);
         } catch (Throwable t) {
             Log.e(TAG, "renderDisplayable(Canvas) failed for " + canvas.getClass().getName(), t);
+        } finally {
             if (bmp != null && !bmp.isRecycled()) {
                 try {
                     bmp.recycle();
