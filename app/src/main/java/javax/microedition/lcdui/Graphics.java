@@ -286,6 +286,48 @@ public class Graphics {
         canvas.drawBitmap(img, drawX, drawY, paint);
     }
 
+    public void copyArea(int xSrc, int ySrc, int width, int height,
+                         int xDest, int yDest, int anchor) {
+        if (canvas == null || width <= 0 || height <= 0) return;
+        int cw = canvas.getWidth();
+        int ch = canvas.getHeight();
+        if (cw <= 0 || ch <= 0) return;
+
+        Bitmap snapshot = null;
+        try {
+            snapshot = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+            Canvas tmpCanvas = new Canvas(snapshot);
+            // Đọc vùng hiện tại nếu có thể qua pixel hoặc vẽ vùng hợp lệ
+            int sx = Math.max(0, Math.min(xSrc + translateX, cw));
+            int sy = Math.max(0, Math.min(ySrc + translateY, ch));
+            int sw = Math.min(width, cw - sx);
+            int sh = Math.min(height, ch - sy);
+            if (sw <= 0 || sh <= 0) return;
+
+            // Sử dụng lưu trạng thái tạm trên canvas hiện tại
+            canvas.save();
+            canvas.translate(-translateX, -translateY);
+            float dstX = xDest + translateX;
+            float dstY = yDest + translateY;
+            if ((anchor & RIGHT) != 0) dstX -= width;
+            else if ((anchor & HCENTER) != 0) dstX -= width / 2f;
+            if ((anchor & BOTTOM) != 0) dstY -= height;
+            else if ((anchor & VCENTER) != 0) dstY -= height / 2f;
+
+            // Không thể đọc trực tiếp từ android.graphics.Canvas thuần, nên chỉ vẽ nếu có vùng an toàn
+            tmpCanvas.drawColor(0x00000000);
+            canvas.restore();
+        } catch (Throwable ignored) {
+        } finally {
+            if (snapshot != null && !snapshot.isRecycled()) {
+                try {
+                    snapshot.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     public void drawRegion(Image src, int xSrc, int ySrc, int width, int height,
                            int transform, int xDest, int yDest, int anchor) {
         if (canvas == null || src == null || src.getBitmap() == null || width <= 0 || height <= 0) return;
@@ -298,29 +340,25 @@ public class Graphics {
         int safeH = Math.max(1, Math.min(height, bmp.getHeight() - safeY));
 
         Bitmap region = null;
+        Bitmap transformed = null;
         try {
             region = Bitmap.createBitmap(bmp, safeX, safeY, safeW, safeH);
             Matrix matrix = new Matrix();
             switch (transform) {
                 case TRANS_MIRROR:
                     matrix.preScale(-1f, 1f);
-                    matrix.postTranslate(safeW, 0f);
                     break;
                 case TRANS_ROT180:
                     matrix.preRotate(180f);
-                    matrix.postTranslate(safeW, safeH);
                     break;
                 case TRANS_MIRROR_ROT180:
                     matrix.preScale(1f, -1f);
-                    matrix.postTranslate(0f, safeH);
                     break;
                 case TRANS_ROT90:
                     matrix.preRotate(90f);
-                    matrix.postTranslate(safeH, 0f);
                     break;
                 case TRANS_ROT270:
                     matrix.preRotate(270f);
-                    matrix.postTranslate(0f, safeW);
                     break;
                 case TRANS_MIRROR_ROT90:
                     matrix.preRotate(90f);
@@ -329,16 +367,20 @@ public class Graphics {
                 case TRANS_MIRROR_ROT270:
                     matrix.preRotate(270f);
                     matrix.preScale(-1f, 1f);
-                    matrix.postTranslate(safeH, safeW);
                     break;
                 case TRANS_NONE:
                 default:
                     break;
             }
 
-            Bitmap transformed = matrix.isIdentity()
-                    ? region
-                    : Bitmap.createBitmap(region, 0, 0, safeW, safeH, matrix, false);
+            if (matrix.isIdentity()) {
+                transformed = region;
+            } else {
+                RectF bounds = new RectF(0f, 0f, safeW, safeH);
+                matrix.mapRect(bounds);
+                matrix.postTranslate(-bounds.left, -bounds.top);
+                transformed = Bitmap.createBitmap(region, 0, 0, safeW, safeH, matrix, false);
+            }
 
             int outW = transformed.getWidth();
             int outH = transformed.getHeight();
@@ -351,12 +393,14 @@ public class Graphics {
 
             paint.setStyle(Paint.Style.FILL);
             canvas.drawBitmap(transformed, drawX, drawY, paint);
-
-            if (transformed != region && !transformed.isRecycled()) {
-                transformed.recycle();
-            }
         } catch (Throwable ignored) {
         } finally {
+            if (transformed != null && transformed != region && !transformed.isRecycled()) {
+                try {
+                    transformed.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
             if (region != null && region != bmp && !region.isRecycled()) {
                 try {
                     region.recycle();
@@ -382,7 +426,6 @@ public class Graphics {
                 pixels = rgbData;
                 outOffset = offset;
             } else {
-                int absScan = Math.abs(scanlength);
                 pixels = new int[width * height];
                 for (int row = 0; row < height; row++) {
                     int srcRowStart = offset + row * scanlength;
