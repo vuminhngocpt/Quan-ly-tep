@@ -13,6 +13,8 @@ public abstract class Item {
 
     private String label;
     private int layout = LAYOUT_DEFAULT;
+    private int preferredWidth = -1;
+    private int preferredHeight = -1;
 
     protected Item(String label) {
         this.label = label;
@@ -35,14 +37,15 @@ public abstract class Item {
     }
 
     public void setPreferredSize(int width, int height) {
-        // Stub preferred size for MIDP compatibility
+        this.preferredWidth = width;
+        this.preferredHeight = height;
     }
 
     public int getPreferredWidth() {
-        return -1;
+        return preferredWidth;
     }
 
     public int getPreferredHeight() {
-        return -1;
+        return preferredHeight;
     }
 }
