@@ -16,7 +16,14 @@ public class StringItem extends Item {
     public StringItem(String label, String text, int appearanceMode) {
         super(label);
         this.text = text;
-        this.appearanceMode = appearanceMode;
+        this.appearanceMode = normalizeAppearanceMode(appearanceMode);
+    }
+
+    private static int normalizeAppearanceMode(int mode) {
+        if (mode == PLAIN || mode == HYPERLINK || mode == BUTTON) {
+            return mode;
+        }
+        return PLAIN;
     }
 
     public String getText() {
@@ -36,7 +43,14 @@ public class StringItem extends Item {
     }
 
     public Font getFont() {
-        return font != null ? font : Font.getDefaultFont();
+        if (font != null) {
+            return font;
+        }
+        try {
+            return Font.getDefaultFont();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public void setPreferredSize(int width, int height) {
