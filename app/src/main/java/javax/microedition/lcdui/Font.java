@@ -20,18 +20,16 @@ public final class Font {
 
     private static final int VALID_STYLE_MASK = STYLE_BOLD | STYLE_ITALIC | STYLE_UNDERLINED;
     private static final ConcurrentHashMap<Integer, Font> FONT_CACHE = new ConcurrentHashMap<>();
-    private static final Font DEFAULT_FONT = getFont(FACE_SYSTEM, STYLE_PLAIN, SIZE_MEDIUM);
 
     private final int face;
     private final int style;
     private final int size;
-    private final Paint measurePaint;
+    private volatile Paint measurePaint;
 
     private Font(int face, int style, int size) {
         this.face = face;
         this.style = style;
         this.size = size;
-        this.measurePaint = createMeasurePaint(this.face, this.style, this.size);
     }
 
     private static int normalizeFace(int face) {
@@ -53,29 +51,67 @@ public final class Font {
         return SIZE_MEDIUM;
     }
 
-    private static Paint createMeasurePaint(int face, int style, int size) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        float textSize = (size == SIZE_LARGE) ? 18f : ((size == SIZE_SMALL) ? 11f : 14f);
-        p.setTextSize(textSize);
-
-        Typeface base = (face == FACE_MONOSPACE) ? Typeface.MONOSPACE : Typeface.SANS_SERIF;
-        int tfStyle = Typeface.NORMAL;
-        boolean bold = (style & STYLE_BOLD) != 0;
-        boolean italic = (style & STYLE_ITALIC) != 0;
-        if (bold && italic) {
-            tfStyle = Typeface.BOLD_ITALIC;
-        } else if (bold) {
-            tfStyle = Typeface.BOLD;
-        } else if (italic) {
-            tfStyle = Typeface.ITALIC;
+    private Paint getOrCreateMeasurePaint() {
+        Paint existing = measurePaint;
+        if (existing != null) {
+            return existing;
         }
-        p.setTypeface(Typeface.create(base, tfStyle));
-        p.setUnderlineText((style & STYLE_UNDERLINED) != 0);
-        return p;
+        synchronized (this) {
+            if (measurePaint != null) {
+                return measurePaint;
+            }
+            Paint p = createMeasurePaintSafe(face, style, size);
+            measurePaint = p;
+            return p;
+        }
+    }
+
+    private static Paint createMeasurePaintSafe(int face, int style, int size) {
+        float textSize = (size == SIZE_LARGE) ? 18f : ((size == SIZE_SMALL) ? 11f : 14f);
+        try {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setTextSize(textSize);
+
+            Typeface base = (face == FACE_MONOSPACE) ? Typeface.MONOSPACE : Typeface.SANS_SERIF;
+            int tfStyle = Typeface.NORMAL;
+            boolean bold = (style & STYLE_BOLD) != 0;
+            boolean italic = (style & STYLE_ITALIC) != 0;
+            if (bold && italic) {
+                tfStyle = Typeface.BOLD_ITALIC;
+            } else if (bold) {
+                tfStyle = Typeface.BOLD;
+            } else if (italic) {
+                tfStyle = Typeface.ITALIC;
+            }
+
+            Typeface createdTypeface = null;
+            try {
+                createdTypeface = Typeface.create(base, tfStyle);
+            } catch (Throwable ignored) {
+                createdTypeface = base;
+            }
+            if (createdTypeface != null) {
+                try {
+                    p.setTypeface(createdTypeface);
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                p.setUnderlineText((style & STYLE_UNDERLINED) != 0);
+            } catch (Throwable ignored) {
+            }
+            return p;
+        } catch (Throwable ignored) {
+            return new Paint();
+        }
     }
 
     public static Font getDefaultFont() {
-        return DEFAULT_FONT;
+        return getFont(FACE_SYSTEM, STYLE_PLAIN, SIZE_MEDIUM);
+    }
+
+    public static Font getFont(int style) {
+        return getFont(FACE_SYSTEM, style, SIZE_MEDIUM);
     }
 
     public static Font getFont(int face, int style, int size) {
@@ -121,10 +157,13 @@ public final class Font {
     }
 
     public int getHeight() {
-        Paint.FontMetrics fm = measurePaint.getFontMetrics();
-        int measured = Math.round(fm.descent - fm.ascent);
-        if (measured > 0) {
-            return measured;
+        try {
+            Paint.FontMetrics fm = getOrCreateMeasurePaint().getFontMetrics();
+            int measured = Math.round(fm.descent - fm.ascent);
+            if (measured > 0) {
+                return measured;
+            }
+        } catch (Throwable ignored) {
         }
         if (size == SIZE_LARGE) return 20;
         if (size == SIZE_SMALL) return 12;
@@ -132,14 +171,24 @@ public final class Font {
     }
 
     public int getBaselinePosition() {
-        Paint.FontMetrics fm = measurePaint.getFontMetrics();
-        int baseline = Math.round(-fm.ascent);
-        return baseline > 0 ? baseline : Math.max(1, getHeight() - 3);
+        try {
+            Paint.FontMetrics fm = getOrCreateMeasurePaint().getFontMetrics();
+            int baseline = Math.round(-fm.ascent);
+            if (baseline > 0) {
+                return baseline;
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.max(1, getHeight() - 3);
     }
 
     public int stringWidth(String str) {
         if (str == null || str.isEmpty()) return 0;
-        return Math.max(0, Math.round(measurePaint.measureText(str)));
+        try {
+            return Math.max(0, Math.round(getOrCreateMeasurePaint().measureText(str)));
+        } catch (Throwable ignored) {
+            return str.length() * (size == SIZE_LARGE ? 10 : (size == SIZE_SMALL ? 6 : 8));
+        }
     }
 
     public int substringWidth(String str, int offset, int len) {
