@@ -3,15 +3,22 @@ package javax.microedition.lcdui.game;
 import javax.microedition.lcdui.Graphics;
 
 public abstract class Layer {
-    private int x;
-    private int y;
-    private int width;
-    private int height;
-    private boolean visible = true;
+    private volatile int x;
+    private volatile int y;
+    private volatile int width;
+    private volatile int height;
+    private volatile boolean visible = true;
 
     protected Layer(int width, int height) {
-        this.width = Math.max(0, width);
-        this.height = Math.max(0, height);
+        validateAndSetSize(width, height);
+    }
+
+    private void validateAndSetSize(int width, int height) {
+        if (width < 0 || height < 0) {
+            throw new IllegalArgumentException("Layer size cannot be negative: " + width + "x" + height);
+        }
+        this.width = width;
+        this.height = height;
     }
 
     public void setPosition(int x, int y) {
@@ -41,8 +48,7 @@ public abstract class Layer {
     }
 
     protected void setSize(int width, int height) {
-        this.width = Math.max(0, width);
-        this.height = Math.max(0, height);
+        validateAndSetSize(width, height);
     }
 
     public void setVisible(boolean visible) {
