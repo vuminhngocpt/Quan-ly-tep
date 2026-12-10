@@ -13,19 +13,19 @@ public class Sprite extends Layer {
     public static final int TRANS_MIRROR_ROT180 = Graphics.TRANS_MIRROR_ROT180;
     public static final int TRANS_MIRROR_ROT270 = Graphics.TRANS_MIRROR_ROT270;
 
-    private Image image;
-    private final int frameWidth;
-    private final int frameHeight;
-    private int frameCount = 1;
-    private int currentFrame = 0;
-    private int[] frameSequence;
-    private int transform = TRANS_NONE;
-    private int refX = 0;
-    private int refY = 0;
-    private int colX = 0;
-    private int colY = 0;
-    private int colWidth;
-    private int colHeight;
+    private volatile Image image;
+    private volatile int frameWidth;
+    private volatile int frameHeight;
+    private volatile int frameCount = 1;
+    private volatile int currentFrame = 0;
+    private volatile int[] frameSequence;
+    private volatile int transform = TRANS_NONE;
+    private volatile int refX = 0;
+    private volatile int refY = 0;
+    private volatile int colX = 0;
+    private volatile int colY = 0;
+    private volatile int colWidth;
+    private volatile int colHeight;
 
     public Sprite(Image image) {
         this(image, image != null ? image.getWidth() : 0, image != null ? image.getHeight() : 0);
@@ -86,7 +86,8 @@ public class Sprite extends Layer {
     }
 
     public void setFrame(int sequenceIndex) {
-        int maxLen = frameSequence != null ? frameSequence.length : frameCount;
+        int[] seq = this.frameSequence;
+        int maxLen = seq != null ? seq.length : this.frameCount;
         if (sequenceIndex < 0 || sequenceIndex >= maxLen) {
             throw new IndexOutOfBoundsException("Invalid frame index: " + sequenceIndex);
         }
@@ -102,7 +103,8 @@ public class Sprite extends Layer {
     }
 
     public int getFrameSequenceLength() {
-        return frameSequence != null ? frameSequence.length : frameCount;
+        int[] seq = this.frameSequence;
+        return seq != null ? seq.length : this.frameCount;
     }
 
     public void nextFrame() {
@@ -128,8 +130,9 @@ public class Sprite extends Layer {
         if (sequence.length < 1) {
             throw new IllegalArgumentException("Frame sequence must not be empty");
         }
+        int total = this.frameCount;
         for (int idx : sequence) {
-            if (idx < 0 || idx >= frameCount) {
+            if (idx < 0 || idx >= total) {
                 throw new IndexOutOfBoundsException("Frame index out of bounds: " + idx);
             }
         }
@@ -141,13 +144,19 @@ public class Sprite extends Layer {
         if (img == null || frameWidth <= 0 || frameHeight <= 0) {
             throw new IllegalArgumentException("Invalid image or frame size");
         }
-        this.image = img;
-        setSize(frameWidth, frameHeight);
         int cols = Math.max(1, img.getWidth() / frameWidth);
         int rows = Math.max(1, img.getHeight() / frameHeight);
+        this.frameWidth = frameWidth;
+        this.frameHeight = frameHeight;
         this.frameCount = Math.max(1, cols * rows);
         this.frameSequence = null;
         this.currentFrame = 0;
+        this.colX = 0;
+        this.colY = 0;
+        this.colWidth = frameWidth;
+        this.colHeight = frameHeight;
+        this.image = img;
+        setSize(frameWidth, frameHeight);
     }
 
     public void defineCollisionRectangle(int x, int y, int width, int height) {
@@ -185,11 +194,25 @@ public class Sprite extends Layer {
 
     @Override
     public void paint(Graphics g) {
-        if (!isVisible() || g == null || image == null) return;
-        int rawFrame = frameSequence != null ? frameSequence[currentFrame] : currentFrame;
-        int cols = Math.max(1, image.getWidth() / frameWidth);
-        int sx = (rawFrame % cols) * frameWidth;
-        int sy = (rawFrame / cols) * frameHeight;
-        g.drawRegion(image, sx, sy, frameWidth, frameHeight, transform, getX(), getY(), Graphics.TOP | Graphics.LEFT);
+        if (!isVisible() || g == null) return;
+        Image img = this.image;
+        int fw = this.frameWidth;
+        int fh = this.frameHeight;
+        if (img == null || fw <= 0 || fh <= 0) return;
+
+        int[] seq = this.frameSequence;
+        int idx = this.currentFrame;
+        int rawFrame;
+        if (seq != null && seq.length > 0) {
+            rawFrame = seq[Math.max(0, Math.min(idx, seq.length - 1))];
+        } else {
+            int maxFrames = Math.max(1, this.frameCount);
+            rawFrame = Math.max(0, Math.min(idx, maxFrames - 1));
+        }
+
+        int cols = Math.max(1, img.getWidth() / fw);
+        int sx = (rawFrame % cols) * fw;
+        int sy = (rawFrame / cols) * fh;
+        g.drawRegion(img, sx, sy, fw, fh, this.transform, getX(), getY(), Graphics.TOP | Graphics.LEFT);
     }
 }
