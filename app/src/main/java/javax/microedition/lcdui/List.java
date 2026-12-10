@@ -14,6 +14,7 @@ public class List extends Screen implements Choice {
     private final java.util.List<String> labels = new ArrayList<String>();
     private final java.util.List<Image> icons = new ArrayList<Image>();
     private final java.util.List<Boolean> selected = new ArrayList<Boolean>();
+    private final java.util.List<Font> fonts = new ArrayList<Font>();
     private Command selectCommand = SELECT_COMMAND;
     private int fitPolicy = TEXT_WRAP_DEFAULT;
 
@@ -68,9 +69,10 @@ public class List extends Screen implements Choice {
 
     @Override
     public int append(String stringPart, Image imagePart) {
+        boolean isFirst = selected.isEmpty();
         labels.add(stringPart != null ? stringPart : "");
         icons.add(imagePart);
-        boolean isFirst = selected.size() == 1;
+        fonts.add(null);
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
         selected.add(singleChoice && isFirst);
         return labels.size() - 1;
@@ -84,6 +86,7 @@ public class List extends Screen implements Choice {
         boolean wasEmpty = selected.isEmpty();
         labels.add(elementNum, stringPart != null ? stringPart : "");
         icons.add(elementNum, imagePart);
+        fonts.add(elementNum, null);
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
         selected.add(elementNum, singleChoice && wasEmpty);
     }
@@ -96,6 +99,7 @@ public class List extends Screen implements Choice {
         boolean wasSelected = Boolean.TRUE.equals(selected.get(elementNum));
         labels.remove(elementNum);
         icons.remove(elementNum);
+        fonts.remove(elementNum);
         selected.remove(elementNum);
 
         boolean singleChoice = (listType == EXCLUSIVE || listType == IMPLICIT || listType == POPUP);
@@ -109,6 +113,7 @@ public class List extends Screen implements Choice {
     public void deleteAll() {
         labels.clear();
         icons.clear();
+        fonts.clear();
         selected.clear();
     }
 
@@ -194,6 +199,21 @@ public class List extends Screen implements Choice {
                 selected.set(i, selectedArray[i]);
             }
         }
+    }
+
+    public void setFont(int elementNum, Font font) {
+        if (elementNum < 0 || elementNum >= fonts.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
+        fonts.set(elementNum, font);
+    }
+
+    public Font getFont(int elementNum) {
+        if (elementNum < 0 || elementNum >= fonts.size()) {
+            throw new IndexOutOfBoundsException("Invalid elementNum: " + elementNum);
+        }
+        Font f = fonts.get(elementNum);
+        return f != null ? f : Font.getDefaultFont();
     }
 
     public void setSelectCommand(Command command) {
