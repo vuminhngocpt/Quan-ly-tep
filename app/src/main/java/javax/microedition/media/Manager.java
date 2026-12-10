@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class Manager {
     public static final String TONE_DEVICE_LOCATOR = "device://tone";
@@ -30,15 +31,19 @@ public final class Manager {
     }
 
     public static String[] getSupportedProtocols(String contentType) {
-        return new String[] { "file", "http", "resource" };
+        return new String[] { "file", "http", "https", "resource" };
     }
 
     public static Player createPlayer(String locator) throws IOException, MediaException {
-        return new StubPlayer(locator != null ? locator : "", "audio/mpeg");
+        String safeLocator = locator != null ? locator : "";
+        return new StubPlayer(safeLocator, inferContentType(safeLocator));
     }
 
     public static Player createPlayer(InputStream stream, String type) throws IOException, MediaException {
-        return new StubPlayer("stream", type != null ? type : "audio/mpeg");
+        if (stream == null) {
+            throw new IllegalArgumentException("InputStream must not be null");
+        }
+        return new StubPlayer("stream", type != null && !type.trim().isEmpty() ? type.trim() : "audio/mpeg");
     }
 
     public static void playTone(int note, int duration, int volume) throws MediaException {
@@ -48,14 +53,33 @@ public final class Manager {
         return SYSTEM_TIME_BASE;
     }
 
+    private static String inferContentType(String locator) {
+        String lower = locator.toLowerCase(Locale.US);
+        int queryIdx = lower.indexOf('?');
+        if (queryIdx >= 0) {
+            lower = lower.substring(0, queryIdx);
+        }
+        if (lower.endsWith(".wav")) {
+            return "audio/x-wav";
+        }
+        if (lower.endsWith(".amr")) {
+            return "audio/amr";
+        }
+        if (lower.endsWith(".mid") || lower.endsWith(".midi")) {
+            return "audio/midi";
+        }
+        return "audio/mpeg";
+    }
+
     private static final class StubPlayer implements Player {
         private final String locator;
         private final String contentType;
         private final List<PlayerListener> listeners = new ArrayList<PlayerListener>();
-        private int state = UNREALIZED;
-        private long mediaTime = 0L;
-        private int loopCount = 1;
-        private TimeBase timeBase = SYSTEM_TIME_BASE;
+
+        private volatile int state = UNREALIZED;
+        private volatile long mediaTime = 0L;
+        private volatile int loopCount = 1;
+        private volatile TimeBase timeBase = SYSTEM_TIME_BASE;
 
         StubPlayer(String locator, String contentType) {
             this.locator = locator;
@@ -64,68 +88,115 @@ public final class Manager {
 
         @Override
         public void realize() throws MediaException {
-            ensureNotClosed();
-            if (state == UNREALIZED) {
-                state = REALIZED;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                if (state == UNREALIZED) {
+                    state = REALIZED;
+                }
             }
         }
 
         @Override
         public void prefetch() throws MediaException {
-            ensureNotClosed();
-            if (state == UNREALIZED) {
-                realize();
+            List<PlayerListener> snapshot = null;
+            long currentTime;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                if (state == UNREALIZED) {
+                    state = REALIZED;
+                }
+                if (state == REALIZED) {
+                    state = PREFETCHED;
+                    currentTime = mediaTime;
+                    snapshot = new ArrayList<PlayerListener>(listeners);
+                } else {
+                    currentTime = mediaTime;
+                }
             }
-            if (state == REALIZED) {
-                state = PREFETCHED;
+            if (snapshot != null) {
+                notifyListeners(snapshot, PlayerListener.PREFETCHED, Long.valueOf(currentTime));
             }
         }
 
         @Override
         public void start() throws MediaException {
-            ensureNotClosed();
-            if (state < PREFETCHED) {
-                prefetch();
-            }
-            if (state != STARTED) {
+            List<PlayerListener> snapshot;
+            long currentTime;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                if (state < PREFETCHED) {
+                    if (state == UNREALIZED) {
+                        state = REALIZED;
+                    }
+                    if (state == REALIZED) {
+                        state = PREFETCHED;
+                    }
+                }
+                if (state == STARTED) {
+                    return;
+                }
                 state = STARTED;
-                notifyListeners(PlayerListener.STARTED, Long.valueOf(mediaTime));
+                currentTime = mediaTime;
+                snapshot = new ArrayList<PlayerListener>(listeners);
             }
+            notifyListeners(snapshot, PlayerListener.STARTED, Long.valueOf(currentTime));
         }
 
         @Override
         public void stop() throws MediaException {
-            ensureNotClosed();
-            if (state == STARTED) {
-                state = PREFETCHED;
-                notifyListeners(PlayerListener.STOPPED, Long.valueOf(mediaTime));
+            List<PlayerListener> snapshot = null;
+            long currentTime;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                currentTime = mediaTime;
+                if (state == STARTED) {
+                    state = PREFETCHED;
+                    snapshot = new ArrayList<PlayerListener>(listeners);
+                }
+            }
+            if (snapshot != null) {
+                notifyListeners(snapshot, PlayerListener.STOPPED, Long.valueOf(currentTime));
             }
         }
 
         @Override
         public void deallocate() {
-            if (state == CLOSED) return;
-            if (state == STARTED) {
-                state = PREFETCHED;
-            }
-            if (state == PREFETCHED) {
-                state = REALIZED;
+            synchronized (this) {
+                if (state == CLOSED) {
+                    return;
+                }
+                if (state == STARTED) {
+                    state = PREFETCHED;
+                }
+                if (state == PREFETCHED) {
+                    state = REALIZED;
+                }
             }
         }
 
         @Override
         public void close() {
-            if (state == CLOSED) return;
-            state = CLOSED;
-            notifyListeners(PlayerListener.CLOSED, Long.valueOf(mediaTime));
-            listeners.clear();
+            List<PlayerListener> snapshot;
+            long currentTime;
+            synchronized (this) {
+                if (state == CLOSED) {
+                    return;
+                }
+                state = CLOSED;
+                currentTime = mediaTime;
+                snapshot = new ArrayList<PlayerListener>(listeners);
+                listeners.clear();
+            }
+            notifyListeners(snapshot, PlayerListener.CLOSED, Long.valueOf(currentTime));
         }
 
         @Override
         public void setTimeBase(TimeBase master) throws MediaException {
-            ensureNotClosed();
-            if (master != null) {
-                this.timeBase = master;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                if (master != null) {
+                    this.timeBase = master;
+                }
             }
         }
 
@@ -136,9 +207,11 @@ public final class Manager {
 
         @Override
         public long setMediaTime(long now) throws MediaException {
-            ensureNotClosed();
-            this.mediaTime = Math.max(0L, now);
-            return this.mediaTime;
+            synchronized (this) {
+                ensureNotClosedLocked();
+                this.mediaTime = Math.max(0L, now);
+                return this.mediaTime;
+            }
         }
 
         @Override
@@ -158,19 +231,32 @@ public final class Manager {
 
         @Override
         public void setLoopCount(int count) {
+            if (count == 0) {
+                throw new IllegalArgumentException("Loop count must not be 0");
+            }
             this.loopCount = count;
         }
 
         @Override
         public void addPlayerListener(PlayerListener playerListener) {
-            if (playerListener != null && !listeners.contains(playerListener)) {
-                listeners.add(playerListener);
+            if (playerListener == null) {
+                return;
+            }
+            synchronized (this) {
+                if (!listeners.contains(playerListener)) {
+                    listeners.add(playerListener);
+                }
             }
         }
 
         @Override
         public void removePlayerListener(PlayerListener playerListener) {
-            listeners.remove(playerListener);
+            if (playerListener == null) {
+                return;
+            }
+            synchronized (this) {
+                listeners.remove(playerListener);
+            }
         }
 
         @Override
@@ -188,15 +274,17 @@ public final class Manager {
             return null;
         }
 
-        private void ensureNotClosed() throws MediaException {
+        private void ensureNotClosedLocked() throws MediaException {
             if (state == CLOSED) {
                 throw new MediaException("Player is closed: " + locator);
             }
         }
 
-        private void notifyListeners(String event, Object data) {
-            for (PlayerListener listener : new ArrayList<PlayerListener>(listeners)) {
-                listener.playerUpdate(this, event, data);
+        private void notifyListeners(List<PlayerListener> snapshot, String event, Object data) {
+            for (PlayerListener listener : snapshot) {
+                if (listener != null) {
+                    listener.playerUpdate(this, event, data);
+                }
             }
         }
     }
