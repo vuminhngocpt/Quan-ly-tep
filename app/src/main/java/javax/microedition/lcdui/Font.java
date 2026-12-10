@@ -2,6 +2,7 @@ package javax.microedition.lcdui;
 
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class Font {
@@ -51,6 +52,12 @@ public final class Font {
         return SIZE_MEDIUM;
     }
 
+    private static float sizeToPixel(int size) {
+        if (size == SIZE_LARGE) return 18f;
+        if (size == SIZE_SMALL) return 11f;
+        return 14f;
+    }
+
     private Paint getOrCreateMeasurePaint() {
         Paint existing = measurePaint;
         if (existing != null) {
@@ -67,7 +74,7 @@ public final class Font {
     }
 
     private static Paint createMeasurePaintSafe(int face, int style, int size) {
-        float textSize = (size == SIZE_LARGE) ? 18f : ((size == SIZE_SMALL) ? 11f : 14f);
+        float textSize = sizeToPixel(size);
         try {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setTextSize(textSize);
@@ -84,7 +91,7 @@ public final class Font {
                 tfStyle = Typeface.ITALIC;
             }
 
-            Typeface createdTypeface = null;
+            Typeface createdTypeface;
             try {
                 createdTypeface = Typeface.create(base, tfStyle);
             } catch (Throwable ignored) {
@@ -102,7 +109,9 @@ public final class Font {
             }
             return p;
         } catch (Throwable ignored) {
-            return new Paint();
+            Paint fallback = new Paint();
+            fallback.setTextSize(textSize);
+            return fallback;
         }
     }
 
@@ -209,5 +218,23 @@ public final class Font {
         int count = Math.max(0, Math.min(length, ch.length - start));
         if (count <= 0) return 0;
         return stringWidth(new String(ch, start, count));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Font)) return false;
+        Font font = (Font) o;
+        return face == font.face && style == font.style && size == font.size;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(face, style, size);
+    }
+
+    @Override
+    public String toString() {
+        return "Font{face=" + face + ", style=" + style + ", size=" + size + "}";
     }
 }
