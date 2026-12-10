@@ -23,4 +23,6 @@ public interface Choice {
     int getSelectedIndex();
     int getSelectedFlags(boolean[] selectedArray_return);
     void setSelectedFlags(boolean[] selectedArray);
+    void setFont(int elementNum, Font font);
+    Font getFont(int elementNum);
 }
