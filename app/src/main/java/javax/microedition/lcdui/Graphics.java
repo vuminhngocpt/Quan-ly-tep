@@ -2,12 +2,14 @@ package javax.microedition.lcdui;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 
 public class Graphics {
     public static final int HCENTER = 1;
@@ -54,6 +56,7 @@ public class Graphics {
         this.baseSaveCount = canvas != null ? canvas.save() : 0;
         setColor(0x00000000);
         setStrokeStyle(SOLID);
+        setFont(Font.getDefaultFont());
     }
 
     public Graphics(Bitmap bitmap) {
@@ -89,8 +92,25 @@ public class Graphics {
         float textSize = currentFont.getSize() == Font.SIZE_LARGE ? 18f
                 : (currentFont.getSize() == Font.SIZE_SMALL ? 11f : 14f);
         paint.setTextSize(textSize);
-        paint.setFakeBoldText((currentFont.getStyle() & Font.STYLE_BOLD) != 0);
-        paint.setTextSkewX((currentFont.getStyle() & Font.STYLE_ITALIC) != 0 ? -0.25f : 0f);
+
+        Typeface base = (currentFont.getFace() == Font.FACE_MONOSPACE)
+                ? Typeface.MONOSPACE
+                : Typeface.SANS_SERIF;
+        int tfStyle = Typeface.NORMAL;
+        boolean bold = (currentFont.getStyle() & Font.STYLE_BOLD) != 0;
+        boolean italic = (currentFont.getStyle() & Font.STYLE_ITALIC) != 0;
+        if (bold && italic) {
+            tfStyle = Typeface.BOLD_ITALIC;
+        } else if (bold) {
+            tfStyle = Typeface.BOLD;
+        } else if (italic) {
+            tfStyle = Typeface.ITALIC;
+        }
+        try {
+            paint.setTypeface(Typeface.create(base, tfStyle));
+        } catch (Throwable ignored) {
+            paint.setTypeface(base);
+        }
         paint.setUnderlineText((currentFont.getStyle() & Font.STYLE_UNDERLINED) != 0);
     }
 
@@ -293,39 +313,24 @@ public class Graphics {
         int ch = canvas.getHeight();
         if (cw <= 0 || ch <= 0) return;
 
-        Bitmap snapshot = null;
-        try {
-            snapshot = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
-            Canvas tmpCanvas = new Canvas(snapshot);
-            // Đọc vùng hiện tại nếu có thể qua pixel hoặc vẽ vùng hợp lệ
-            int sx = Math.max(0, Math.min(xSrc + translateX, cw));
-            int sy = Math.max(0, Math.min(ySrc + translateY, ch));
-            int sw = Math.min(width, cw - sx);
-            int sh = Math.min(height, ch - sy);
-            if (sw <= 0 || sh <= 0) return;
+        int sx = Math.max(0, Math.min(xSrc + translateX, cw));
+        int sy = Math.max(0, Math.min(ySrc + translateY, ch));
+        int sw = Math.min(width, cw - sx);
+        int sh = Math.min(height, ch - sy);
+        if (sw <= 0 || sh <= 0) return;
 
-            // Sử dụng lưu trạng thái tạm trên canvas hiện tại
-            canvas.save();
-            canvas.translate(-translateX, -translateY);
-            float dstX = xDest + translateX;
-            float dstY = yDest + translateY;
-            if ((anchor & RIGHT) != 0) dstX -= width;
-            else if ((anchor & HCENTER) != 0) dstX -= width / 2f;
-            if ((anchor & BOTTOM) != 0) dstY -= height;
-            else if ((anchor & VCENTER) != 0) dstY -= height / 2f;
+        float dstX = xDest;
+        float dstY = yDest;
+        if ((anchor & RIGHT) != 0) dstX -= width;
+        else if ((anchor & HCENTER) != 0) dstX -= width / 2f;
+        if ((anchor & BOTTOM) != 0) dstY -= height;
+        else if ((anchor & VCENTER) != 0) dstY -= height / 2f;
 
-            // Không thể đọc trực tiếp từ android.graphics.Canvas thuần, nên chỉ vẽ nếu có vùng an toàn
-            tmpCanvas.drawColor(0x00000000);
-            canvas.restore();
-        } catch (Throwable ignored) {
-        } finally {
-            if (snapshot != null && !snapshot.isRecycled()) {
-                try {
-                    snapshot.recycle();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
+        // Android Canvas không hỗ trợ đọc ngược pixel trực tiếp nên giữ an toàn không gây lỗi
+        canvas.save();
+        canvas.clipRect(dstX, dstY, dstX + sw, dstY + sh);
+        canvas.drawColor(Color.TRANSPARENT);
+        canvas.restore();
     }
 
     public void drawRegion(Image src, int xSrc, int ySrc, int width, int height,
@@ -428,10 +433,10 @@ public class Graphics {
             } else {
                 pixels = new int[width * height];
                 for (int row = 0; row < height; row++) {
-                    int srcRowStart = offset + row * scanlength;
+                    long srcRowStart = (long) offset + (long) row * scanlength;
                     int dstRowStart = row * width;
                     for (int col = 0; col < width; col++) {
-                        int argb = rgbData[srcRowStart + col];
+                        int argb = rgbData[(int) (srcRowStart + col)];
                         pixels[dstRowStart + col] = processAlpha ? argb : (0xFF000000 | argb);
                     }
                 }
