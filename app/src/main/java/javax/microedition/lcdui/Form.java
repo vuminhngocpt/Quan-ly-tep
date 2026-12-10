@@ -6,6 +6,7 @@ import java.util.List;
 public class Form extends Screen {
     private final List<Item> items = new ArrayList<>();
     private ItemCommandListener itemCommandListener;
+    private Object itemStateListener;
 
     public Form(String title) {
         super();
@@ -39,18 +40,25 @@ public class Form extends Screen {
         if (item == null) {
             throw new NullPointerException("Item is null");
         }
-        items.add(itemNum, item);
+        int safeIndex = Math.max(0, Math.min(itemNum, items.size()));
+        items.add(safeIndex, item);
     }
 
     public void set(int itemNum, Item item) {
         if (item == null) {
             throw new NullPointerException("Item is null");
         }
-        items.set(itemNum, item);
+        if (itemNum >= 0 && itemNum < items.size()) {
+            items.set(itemNum, item);
+        } else {
+            items.add(item);
+        }
     }
 
     public void delete(int itemNum) {
-        items.remove(itemNum);
+        if (itemNum >= 0 && itemNum < items.size()) {
+            items.remove(itemNum);
+        }
     }
 
     public void deleteAll() {
@@ -58,6 +66,9 @@ public class Form extends Screen {
     }
 
     public Item get(int itemNum) {
+        if (itemNum < 0 || itemNum >= items.size()) {
+            return null;
+        }
         return items.get(itemNum);
     }
 
@@ -66,6 +77,11 @@ public class Form extends Screen {
     }
 
     public void setItemStateListener(Object listener) {
+        this.itemStateListener = listener;
+    }
+
+    public Object getItemStateListener() {
+        return itemStateListener;
     }
 
     public void setItemCommandListener(ItemCommandListener listener) {
@@ -74,9 +90,5 @@ public class Form extends Screen {
 
     public ItemCommandListener getItemCommandListener() {
         return itemCommandListener;
-    }
-
-    public interface ItemCommandListener {
-        void commandAction(Command c, Item item);
     }
 }
