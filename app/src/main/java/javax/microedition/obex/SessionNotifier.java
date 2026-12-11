@@ -1,0 +1,10 @@
+package javax.microedition.obex;
+
+import java.io.IOException;
+import javax.microedition.io.Connection;
+
+public interface SessionNotifier extends Connection {
+    Connection acceptAndOpen(ServerRequestHandler handler) throws IOException;
+
+    Connection acceptAndOpen(ServerRequestHandler handler, Object auth) throws IOException;
+}
