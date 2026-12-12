@@ -48,7 +48,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -85,28 +87,71 @@ private data class IsoRawEntry(
 private fun isIsoName(name: String): Boolean =
     name.lowercase(Locale.ROOT).endsWith(".iso")
 
+private fun getExtension(name: String): String {
+    val idx = name.lastIndexOf('.')
+    return if (idx >= 0 && idx < name.lastIndex) name.substring(idx + 1) else ""
+}
+
+private fun formatSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes < kb -> "$bytes B"
+        bytes < mb -> String.format(Locale.US, "%.1f KB", bytes / kb)
+        bytes < gb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        else -> String.format(Locale.US, "%.2f GB", bytes / gb)
+    }
+}
+
+private fun parseSizeToBytes(sizeText: String): Long {
+    val clean = sizeText.trim().uppercase(Locale.ROOT)
+    if (clean.isEmpty() || clean == "—" || clean == "TỆP NÉN" || clean == "TỆP 7Z") return 0L
+    val regex = Regex("""([\d.,]+)\s*(B|KB|MB|GB|TB)?""")
+    val match = regex.find(clean) ?: return 0L
+    val numStr = match.groupValues[1].replace(",", ".")
+    val num = numStr.toDoubleOrNull() ?: return 0L
+    val unit = match.groupValues[2]
+    val mult = when (unit) {
+        "KB" -> 1024.0
+        "MB" -> 1024.0 * 1024.0
+        "GB" -> 1024.0 * 1024.0 * 1024.0
+        "TB" -> 1024.0 * 1024.0 * 1024.0 * 1024.0
+        else -> 1.0
+    }
+    return (num * mult).toLong().coerceAtLeast(0L)
+}
+
+private fun todayShort(): String =
+    SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+
 private fun readLe32(buf: ByteArray, offset: Int): Long {
     if (offset + 4 > buf.size) return 0L
     return ByteBuffer.wrap(buf, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
 }
 
 private fun writeLe32(buf: ByteArray, offset: Int, value: Long) {
-    val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value.toInt()).array()
+    if (offset + 4 > buf.size) return
+    val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt((value and 0xFFFFFFFFL).toInt()).array()
     System.arraycopy(b, 0, buf, offset, 4)
 }
 
 private fun writeBe32(buf: ByteArray, offset: Int, value: Long) {
-    val b = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value.toInt()).array()
+    if (offset + 4 > buf.size) return
+    val b = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt((value and 0xFFFFFFFFL).toInt()).array()
     System.arraycopy(b, 0, buf, offset, 4)
 }
 
 private fun writeLe16(buf: ByteArray, offset: Int, value: Int) {
-    val b = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(value.toShort()).array()
+    if (offset + 2 > buf.size) return
+    val b = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort((value and 0xFFFF).toShort()).array()
     System.arraycopy(b, 0, buf, offset, 2)
 }
 
 private fun writeBe16(buf: ByteArray, offset: Int, value: Int) {
-    val b = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort(value.toShort()).array()
+    if (offset + 2 > buf.size) return
+    val b = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort((value and 0xFFFF).toShort()).array()
     System.arraycopy(b, 0, buf, offset, 2)
 }
 
@@ -135,6 +180,7 @@ private fun parseIsoDirectoryRecords(
     if (startOffset < 0L || startOffset >= fileLen) return
 
     val safeLen = dirLength.coerceAtMost(fileLen - startOffset).coerceAtMost(16L * 1024L * 1024L).toInt()
+    if (safeLen <= 0) return
     val buf = ByteArray(safeLen)
     raf.seek(startOffset)
     var totalRead = 0
@@ -447,6 +493,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     @Volatile
     private var activeArchiveTempDir: File? = null
 
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     fun openJavaEmulator(item: FileNode) {
         if (!item.name.endsWith(".jar", ignoreCase = true)) {
             showToast("Chỉ hỗ trợ giả lập Java cho tệp .jar.")
@@ -482,7 +536,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         activeArchiveCreatedSubdir = createdSubdir
         activeArchiveOutputFile = outputFile
         activeArchiveTempDir = tempDir
-        val applyStart = {
+        runOnMain {
             if (isArchiveTaskRunning && archiveTaskGeneration == gen && !archiveCancelFlag.get()) {
                 uiState = uiState.copy(
                     activeArchiveTaskKind = kind,
@@ -490,11 +544,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     showCancelArchiveDialog = false
                 )
             }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            applyStart()
-        } else {
-            mainHandler.post(applyStart)
         }
     }
 
@@ -505,7 +554,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         isArchiveTaskRunning = false
         archiveTaskGeneration++
         finishArchiveTaskState()
-        val applyEnd = {
+        runOnMain {
             uiState = uiState.copy(
                 operationProgress = null,
                 operationLabel = null,
@@ -513,11 +562,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                 activeArchiveTaskName = null,
                 showCancelArchiveDialog = false
             )
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            applyEnd()
-        } else {
-            mainHandler.post(applyEnd)
         }
     }
 
@@ -570,10 +614,14 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
         val taskLabel = if (kind == ArchiveTaskKind.EXTRACT) "giải nén" else "nén"
+        val targetSource = uiState.source
+        val isRealLocal = isRealLocalSource()
+
         archiveCancelFlag.set(true)
         isArchiveTaskRunning = false
         archiveTaskGeneration++
-        runCatching { activeArchiveThread?.interrupt() }
+        val runningThread = activeArchiveThread
+        runCatching { runningThread?.interrupt() }
 
         uiState = uiState.copy(
             showCancelArchiveDialog = false,
@@ -584,7 +632,6 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             toastMessage = "Đang hủy tác vụ $taskLabel..."
         )
 
-        val targetSource = uiState.source
         Thread {
             var waitCount = 0
             while (activeArchiveThread != null && waitCount < 40) {
@@ -605,7 +652,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                     showCancelArchiveDialog = false,
                     toastMessage = "Đã hủy tác vụ $taskLabel."
                 )
-                if (isRealLocalSource()) {
+                if (isRealLocal) {
                     refreshRealStorageMetadata(targetSource)
                 }
             }
@@ -737,6 +784,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
         if (target.detectKind() !in setOf(ItemKind.AUDIO, ItemKind.VIDEO)) return
 
         val rawPath = target.realFilePath?.takeIf { it.isNotBlank() }
+        val currentCurPath = uiState.currentPath()
         val onResult: (Boolean, Long, Long, String?) -> Unit = { playing, posMs, durMs, error ->
             mainHandler.post {
                 if (error != null) {
@@ -767,7 +815,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             return
         }
 
-        val mediaFile = audioPlayer.resolveAudioFile(rawPath, uiState.currentPath(), target.name)
+        val mediaFile = audioPlayer.resolveAudioFile(rawPath, currentCurPath, target.name)
         if (mediaFile == null || !mediaFile.exists()) {
             showToast("Không tìm thấy tệp: ${fitDisplayText(target.name, 26)}")
             return
@@ -806,18 +854,13 @@ class FileManagerViewModel(private val appContext: Context? = null) {
     fun updateOperationProgress(fraction: Float, label: String) {
         val clamped = fraction.coerceIn(0f, 1f)
         val shortLabel = fitDisplayText(label, 38)
-        val applyUpdate = {
+        runOnMain {
             if (isArchiveTaskRunning && !archiveCancelFlag.get()) {
                 uiState = uiState.copy(
                     operationProgress = clamped,
                     operationLabel = shortLabel
                 )
             }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            applyUpdate()
-        } else {
-            mainHandler.post(applyUpdate)
         }
     }
 
@@ -1814,7 +1857,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
             szf.use { archiveReader ->
                 while (true) {
                     val entry = archiveReader.nextEntry ?: break
-                    if (entry.hasStream().not() && !entry.isDirectory) {
+                    if (!entry.hasStream() && !entry.isDirectory) {
                         hasEncryptedEntry = true
                     }
                     if (result.size >= maxEntries) continue
@@ -2475,7 +2518,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         archiveModalTarget = item.copy(archiveEntries = emptyList()),
                         archiveRequiresPassword = false,
                         archivePassword = "",
-                        archiveErrorMessage = "Chưa hỗ trợ đọc trực tiếp .${getExtension(item.name).lowercase()}."
+                        archiveErrorMessage = "Chưa hỗ trợ đọc trực tiếp .${getExtension(item.name).lowercase(Locale.ROOT)}."
                     )
                 } else {
                     uiState = uiState.copy(
@@ -3608,7 +3651,7 @@ class FileManagerViewModel(private val appContext: Context? = null) {
                         errorReason = "Mật khẩu 7Z không đúng hoặc còn thiếu."
                     }
                     false
-                } catch (se: SecurityException) {
+                } catch (_: SecurityException) {
                     if (isArchiveTaskCancelled()) {
                         wasCancelled = true
                     } else {
