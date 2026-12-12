@@ -7,7 +7,7 @@
 
     <!-- Bóng đổ nhẹ phía dưới thư mục -->
     <path
-        android:fillColor="#22000000"
+        android:fillColor="#1A000000"
         android:pathData="M31,44 C31,42.34 32.34,41 34,41 H78 C79.66,41 81,42.34 81,44 V73 C81,75.21 79.21,77 77,77 H33 C30.79,77 29,75.21 29,73 Z" />
 
     <!-- Phần nắp/mặt sau của thư mục -->
