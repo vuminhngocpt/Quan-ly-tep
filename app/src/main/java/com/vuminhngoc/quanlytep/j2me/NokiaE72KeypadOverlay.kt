@@ -37,6 +37,11 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+enum class KeypadLayoutMode {
+    QWERTY,
+    T9
+}
+
 enum class NokiaE72Key(
     val primaryLabel: String,
     val secondaryLabel: String? = null,
@@ -57,8 +62,8 @@ enum class NokiaE72Key(
     DPAD_RIGHT("▶", null, -4, 5),
     DPAD_SELECT("OK", null, -5, 8),
 
-    // Hàng số / ký tự điện thoại
-    KEY_1("1", "@", '1'.code),
+    // Hàng số / ký tự điện thoại T9 (12 phím)
+    KEY_1("1", "@._", '1'.code),
     KEY_2("2", "ABC", '2'.code),
     KEY_3("3", "DEF", '3'.code),
     KEY_4("4", "GHI", '4'.code),
@@ -72,34 +77,34 @@ enum class NokiaE72Key(
     KEY_POUND("#", "⇪", '#'.code),
 
     // Bàn phím QWERTY đặc trưng của Nokia E72
-    Q("Q", "1", 'q'.code),
-    W("W", "2", 'w'.code),
-    E("E", "3", 'e'.code),
-    R("R", "4", 'r'.code),
-    T("T", "5", 't'.code),
-    Y("Y", "6", 'y'.code),
-    U("U", "7", 'u'.code),
-    I("I", "8", 'i'.code),
-    O("O", "9", 'o'.code),
-    P("P", "0", 'p'.code),
+    Q("q", "1", 'q'.code),
+    W("w", "2", 'w'.code),
+    E("e", "3", 'e'.code),
+    R("r", "4", 'r'.code),
+    T("t", "5", 't'.code),
+    Y("y", "6", 'y'.code),
+    U("u", "7", 'u'.code),
+    I("i", "8", 'i'.code),
+    O("o", "9", 'o'.code),
+    P("p", "0", 'p'.code),
 
-    A("A", "*", 'a'.code),
-    S("S", "#", 's'.code),
-    D("D", "(", 'd'.code),
-    F("F", ")", 'f'.code),
-    G("G", "-", 'g'.code),
-    H("H", "_", 'h'.code),
-    J("J", "+", 'j'.code),
-    K("K", "=", 'k'.code),
-    L("L", "/", 'l'.code),
+    A("a", "*", 'a'.code),
+    S("s", "#", 's'.code),
+    D("d", "(", 'd'.code),
+    F("f", ")", 'f'.code),
+    G("g", "-", 'g'.code),
+    H("h", "_", 'h'.code),
+    J("j", "+", 'j'.code),
+    K("k", "=", 'k'.code),
+    L("l", "/", 'l'.code),
 
-    Z("Z", "!", 'z'.code),
-    X("X", "?", 'x'.code),
-    C("C", ":", 'c'.code),
-    V("V", ";", 'v'.code),
-    B("B", ",", 'b'.code),
-    N("N", ".", 'n'.code),
-    M("M", "@", 'm'.code),
+    Z("z", "!", 'z'.code),
+    X("x", "?", 'x'.code),
+    C("c", ":", 'c'.code),
+    V("v", ";", 'v'.code),
+    B("b", ",", 'b'.code),
+    N("n", ".", 'n'.code),
+    M("m", "@", 'm'.code),
 
     SYM("Sym", null, -20),
     CTRL("Ctrl", null, -21),
@@ -119,6 +124,7 @@ fun NokiaE72KeypadOverlay(
     onKeyRelease: (NokiaE72Key, useSecondary: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var layoutMode by remember { mutableStateOf(KeypadLayoutMode.QWERTY) }
     var symActive by remember { mutableStateOf(false) }
     var fnActive by remember { mutableStateOf(false) }
     var shiftActive by remember { mutableStateOf(false) }
@@ -156,6 +162,44 @@ fun NokiaE72KeypadOverlay(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // Thanh chuyển đổi QWERTY / T9 và báo trạng thái Shift / Sym / Fn
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ModeChipButton(
+                    label = "QWERTY",
+                    selected = layoutMode == KeypadLayoutMode.QWERTY,
+                    onClick = { layoutMode = KeypadLayoutMode.QWERTY }
+                )
+                ModeChipButton(
+                    label = "T9 (1-9)",
+                    selected = layoutMode == KeypadLayoutMode.T9,
+                    onClick = { layoutMode = KeypadLayoutMode.T9 }
+                )
+            }
+
+            val activeBadges = buildList {
+                if (shiftActive) add("HOA")
+                if (symActive) add("SYM")
+                if (fnActive) add("FN")
+            }
+            Text(
+                text = if (activeBadges.isEmpty()) {
+                    if (layoutMode == KeypadLayoutMode.QWERTY) "Chữ thường" else "Bàn phím số T9"
+                } else {
+                    "Đang bật: ${activeBadges.joinToString(" + ")}"
+                },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (activeBadges.isEmpty()) Color(0xFF9CA3AF) else Color(0xFF93C5FD),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         // Cụm phím mềm trái/phải, Gọi/Kết thúc, D-Pad trung tâm, C và Enter
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -315,7 +359,208 @@ fun NokiaE72KeypadOverlay(
             }
         }
 
-        // Hàng QWERTY 1: Q W E R T Y U I O P
+        if (layoutMode == KeypadLayoutMode.T9) {
+            T9KeypadSection(
+                secondaryMode = secondaryMode,
+                upperCase = shiftActive,
+                onDown = handleKeyDown,
+                onUp = handleKeyUp
+            )
+        } else {
+            QwertyKeypadSection(
+                secondaryMode = secondaryMode,
+                upperCase = shiftActive,
+                shiftActive = shiftActive,
+                symActive = symActive,
+                fnActive = fnActive,
+                onDown = handleKeyDown,
+                onUp = handleKeyUp
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeChipButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) Color(0xFF2563EB) else Color(0xFF222731))
+            .border(
+                width = 0.8.dp,
+                color = if (selected) Color(0xFF93C5FD) else Color(0xFF374151),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .pointerInput(selected) {
+                detectTapGestures(onTap = { onClick() })
+            }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.White else Color(0xFFD1D5DB),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun T9KeypadSection(
+    secondaryMode: Boolean,
+    upperCase: Boolean,
+    onDown: (NokiaE72Key, Boolean) -> Unit,
+    onUp: (NokiaE72Key, Boolean) -> Unit
+) {
+    val rows = listOf(
+        listOf(NokiaE72Key.KEY_1, NokiaE72Key.KEY_2, NokiaE72Key.KEY_3),
+        listOf(NokiaE72Key.KEY_4, NokiaE72Key.KEY_5, NokiaE72Key.KEY_6),
+        listOf(NokiaE72Key.KEY_7, NokiaE72Key.KEY_8, NokiaE72Key.KEY_9),
+        listOf(NokiaE72Key.KEY_STAR, NokiaE72Key.KEY_0, NokiaE72Key.KEY_POUND)
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        rows.forEach { rowKeys ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowKeys.forEach { key ->
+                    T9KeyButton(
+                        key = key,
+                        secondaryMode = secondaryMode,
+                        upperCase = upperCase,
+                        repeatable = key == NokiaE72Key.KEY_0,
+                        onDown = onDown,
+                        onUp = onUp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun T9KeyButton(
+    key: NokiaE72Key,
+    secondaryMode: Boolean,
+    upperCase: Boolean,
+    repeatable: Boolean = false,
+    onDown: (NokiaE72Key, Boolean) -> Unit,
+    onUp: (NokiaE72Key, Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    val latestOnDown by rememberUpdatedState(onDown)
+    val latestOnUp by rememberUpdatedState(onUp)
+
+    val subText = key.secondaryLabel?.let { raw ->
+        if (upperCase) raw.uppercase(Locale.ROOT) else raw.lowercase(Locale.ROOT)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed) Color(0xFF3B82F6) else Color(0xFF222731))
+            .border(
+                width = 0.8.dp,
+                color = if (pressed) Color(0xFF93C5FD) else Color(0xFF374151),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .pointerInput(key, secondaryMode, repeatable) {
+                detectTapGestures(
+                    onPress = {
+                        val latchedSecondary = secondaryMode
+                        var downDispatched = false
+                        pressed = true
+                        latestOnDown(key, latchedSecondary)
+                        downDispatched = true
+
+                        val repeatJob = if (repeatable) {
+                            coroutineScope.launch {
+                                delay(360L)
+                                while (pressed) {
+                                    latestOnDown(key, latchedSecondary)
+                                    delay(95L)
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                        try {
+                            awaitRelease()
+                        } finally {
+                            repeatJob?.cancel()
+                            pressed = false
+                            if (downDispatched) {
+                                latestOnUp(key, latchedSecondary)
+                            }
+                        }
+                    }
+                )
+            }
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = key.primaryLabel,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (pressed) Color.White else Color(0xFFF3F4F6),
+                maxLines = 1
+            )
+            if (subText != null) {
+                Text(
+                    text = subText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (pressed) {
+                        Color(0xFFDBEAFE)
+                    } else if (secondaryMode) {
+                        Color(0xFF93C5FD)
+                    } else {
+                        Color(0xFF9CA3AF)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QwertyKeypadSection(
+    secondaryMode: Boolean,
+    upperCase: Boolean,
+    shiftActive: Boolean,
+    symActive: Boolean,
+    fnActive: Boolean,
+    onDown: (NokiaE72Key, Boolean) -> Unit,
+    onUp: (NokiaE72Key, Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Hàng QWERTY 1: q w e r t y u i o p
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -327,17 +572,17 @@ fun NokiaE72KeypadOverlay(
                 E72KeyButton(
                     key = k,
                     secondaryMode = secondaryMode,
-                    upperCase = shiftActive,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
+                    upperCase = upperCase,
+                    onDown = onDown,
+                    onUp = onUp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(40.dp)
                 )
             }
         }
 
-        // Hàng QWERTY 2: A S D F G H J K L
+        // Hàng QWERTY 2: a s d f g h j k l
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -351,17 +596,17 @@ fun NokiaE72KeypadOverlay(
                 E72KeyButton(
                     key = k,
                     secondaryMode = secondaryMode,
-                    upperCase = shiftActive,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
+                    upperCase = upperCase,
+                    onDown = onDown,
+                    onUp = onUp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(40.dp)
                 )
             }
         }
 
-        // Hàng QWERTY 3: Shift + Z X C V B N M + Sym
+        // Hàng QWERTY 3: Shift + z x c v b n m + Sym
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -370,11 +615,12 @@ fun NokiaE72KeypadOverlay(
                 key = NokiaE72Key.SHIFT,
                 secondaryMode = false,
                 activeToggle = shiftActive,
-                onDown = handleKeyDown,
-                onUp = handleKeyUp,
+                accentColor = Color(0xFF282E3A),
+                onDown = onDown,
+                onUp = onUp,
                 modifier = Modifier
-                    .weight(1.2f)
-                    .height(38.dp)
+                    .weight(1.25f)
+                    .height(40.dp)
             )
             listOf(
                 NokiaE72Key.Z, NokiaE72Key.X, NokiaE72Key.C, NokiaE72Key.V,
@@ -383,23 +629,24 @@ fun NokiaE72KeypadOverlay(
                 E72KeyButton(
                     key = k,
                     secondaryMode = secondaryMode,
-                    upperCase = shiftActive,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
+                    upperCase = upperCase,
+                    onDown = onDown,
+                    onUp = onUp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(40.dp)
                 )
             }
             E72KeyButton(
                 key = NokiaE72Key.SYM,
                 secondaryMode = false,
                 activeToggle = symActive,
-                onDown = handleKeyDown,
-                onUp = handleKeyUp,
+                accentColor = Color(0xFF282E3A),
+                onDown = onDown,
+                onUp = onUp,
                 modifier = Modifier
-                    .weight(1.2f)
-                    .height(38.dp)
+                    .weight(1.25f)
+                    .height(40.dp)
             )
         }
 
@@ -412,31 +659,32 @@ fun NokiaE72KeypadOverlay(
                 key = NokiaE72Key.FN,
                 secondaryMode = false,
                 activeToggle = fnActive,
-                onDown = handleKeyDown,
-                onUp = handleKeyUp,
+                accentColor = Color(0xFF282E3A),
+                onDown = onDown,
+                onUp = onUp,
                 modifier = Modifier
-                    .weight(1.2f)
-                    .height(36.dp)
+                    .weight(1.25f)
+                    .height(38.dp)
             )
             E72KeyButton(
                 key = NokiaE72Key.SPACE,
                 secondaryMode = false,
                 repeatable = true,
-                onDown = handleKeyDown,
-                onUp = handleKeyUp,
+                onDown = onDown,
+                onUp = onUp,
                 modifier = Modifier
-                    .weight(3.5f)
-                    .height(36.dp)
+                    .weight(3.4f)
+                    .height(38.dp)
             )
             listOf(NokiaE72Key.KEY_0, NokiaE72Key.KEY_STAR, NokiaE72Key.KEY_POUND).forEach { k ->
                 E72KeyButton(
                     key = k,
                     secondaryMode = secondaryMode,
-                    onDown = handleKeyDown,
-                    onUp = handleKeyUp,
+                    onDown = onDown,
+                    onUp = onUp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp)
+                        .height(38.dp)
                 )
             }
         }
@@ -461,8 +709,9 @@ private fun E72KeyButton(
     val latestOnDown by rememberUpdatedState(onDown)
     val latestOnUp by rememberUpdatedState(onUp)
 
-    val baseLabel = if (upperCase && key.primaryLabel.length == 1 && key.primaryLabel.first().isLetter()) {
-        key.primaryLabel.uppercase(Locale.ROOT)
+    val isLetterKey = key.primaryLabel.length == 1 && key.primaryLabel.first().isLetter()
+    val mainText = if (isLetterKey) {
+        if (upperCase) key.primaryLabel.uppercase(Locale.ROOT) else key.primaryLabel.lowercase(Locale.ROOT)
     } else {
         key.primaryLabel
     }
@@ -478,8 +727,12 @@ private fun E72KeyButton(
             .clip(RoundedCornerShape(7.dp))
             .background(bg)
             .border(
-                width = 0.8.dp,
-                color = if (pressed || activeToggle) Color(0xFF93C5FD) else Color(0xFF374151),
+                width = if (secondaryMode && key.secondaryLabel != null) 1.dp else 0.8.dp,
+                color = when {
+                    pressed || activeToggle -> Color(0xFF93C5FD)
+                    secondaryMode && key.secondaryLabel != null -> Color(0xFF60A5FA)
+                    else -> Color(0xFF374151)
+                },
                 shape = RoundedCornerShape(7.dp)
             )
             .pointerInput(key, secondaryMode, repeatable) {
@@ -520,17 +773,24 @@ private fun E72KeyButton(
         if (key.secondaryLabel != null) {
             Text(
                 text = key.secondaryLabel,
-                fontSize = 8.sp,
-                lineHeight = 8.sp,
-                color = if (secondaryMode) Color(0xFF93C5FD) else Color(0xFF9CA3AF),
+                fontSize = if (secondaryMode) 10.sp else 8.5.sp,
+                lineHeight = if (secondaryMode) 11.sp else 9.sp,
+                fontWeight = if (secondaryMode) FontWeight.Bold else FontWeight.Normal,
+                color = if (pressed) {
+                    Color.White
+                } else if (secondaryMode) {
+                    Color(0xFF93C5FD)
+                } else {
+                    Color(0xFF9CA3AF)
+                },
                 modifier = Modifier.align(Alignment.TopEnd)
             )
         }
         Text(
-            text = baseLabel,
-            fontSize = if (baseLabel.length > 3) 9.sp else 12.sp,
+            text = mainText,
+            fontSize = if (mainText.length > 3) 9.sp else if (secondaryMode && key.secondaryLabel != null) 11.sp else 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (pressed) Color.White else labelColor,
+            color = if (pressed) Color.White else if (secondaryMode && key.secondaryLabel != null) Color(0xFFD1D5DB) else labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelSmall
