@@ -1,12 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Bóng đổ nhẹ phía dưới thư mục -->
+    <path
+        android:fillColor="#22000000"
+        android:pathData="M31,44 C31,42.34 32.34,41 34,41 H78 C79.66,41 81,42.34 81,44 V73 C81,75.21 79.21,77 77,77 H33 C30.79,77 29,75.21 29,73 Z" />
+
+    <!-- Phần nắp/mặt sau của thư mục -->
     <path
         android:fillColor="#0284C7"
-        android:pathData="M28,36 C28,33.79 29.79,32 32,32 H45.5 L50.5,37 H76 C78.21,37 80,38.79 80,41 V72 C80,74.21 78.21,76 76,76 H32 C29.79,76 28,74.21 28,72 Z" />
+        android:pathData="M30,38 C30,35.79 31.79,34 34,34 H46.5 L51.2,39 H74 C76.21,39 78,40.79 78,43 V71 C78,73.21 76.21,75 74,75 H34 C31.79,75 30,73.21 30,71 Z" />
+
+    <!-- Phần thân/mặt trước của thư mục -->
     <path
         android:fillColor="#38BDF8"
-        android:pathData="M28,45 C28,43.34 29.34,42 31,42 H77 C78.66,42 80,43.34 80,45 V72 C80,74.21 78.21,76 76,76 H32 C29.79,76 28,74.21 28,72 Z" />
+        android:pathData="M30,46 C30,44.34 31.34,43 33,43 H75 C76.66,43 78,44.34 78,46 V71 C78,73.21 76.21,75 74,75 H34 C31.79,75 30,73.21 30,71 Z" />
+
+    <!-- Đường highlight mảnh ở mép trên mặt trước -->
+    <path
+        android:fillColor="#BAE6FD"
+        android:pathData="M33,43 H75 C76.2,43 77.2,43.8 77.6,44.9 C77.1,44.3 76.3,44 75.5,44 H32.5 C31.7,44 30.9,44.3 30.4,44.9 C30.8,43.8 31.8,43 33,43 Z" />
 </vector>
